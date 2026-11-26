@@ -3,7 +3,8 @@ import Foundation
 struct TemperatureSample: Codable, Identifiable {
     var time: Date
     var room: Double
-    var target: Int?
+    /// Whole degrees on the heaters, half degrees on the Nest.
+    var target: Double?
     var isHeating: Bool
     /// Estimated energy used during this minute (absent in older files).
     var energyWh: Double?
@@ -38,15 +39,17 @@ struct HeaterHistory {
     static let retention: TimeInterval = 7 * 24 * 3600
 
     private(set) var samples: [String: [TemperatureSample]] = [:]
+    private var fileURL = Self.url("history.json")
 
-    private static var fileURL: URL {
+    private static func url(_ name: String) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("HeaterBar/history.json")
+            .appendingPathComponent("HeaterBar/" + name)
     }
 
-    static func load() -> HeaterHistory {
+    static func load(_ name: String = "history.json") -> HeaterHistory {
         var history = HeaterHistory()
-        if let data = try? Data(contentsOf: fileURL),
+        history.fileURL = url(name)
+        if let data = try? Data(contentsOf: history.fileURL),
            let samples = try? JSONDecoder().decode([String: [TemperatureSample]].self, from: data) {
             history.samples = samples
         }
@@ -55,8 +58,8 @@ struct HeaterHistory {
 
     /// Folds a reading into the current minute's sample. Returns true when it
     /// opened a new minute, which is when the history is worth saving.
-    mutating func record(room: Double, target: Int?, isHeating: Bool, isEco: Bool, energyWh: Double,
-                         outdoor: Double?, desk: DeskReading? = nil, isOn: Bool?, isPresent: Bool, isVentOpen: Bool? = nil, outdoorHumidity: Double? = nil,
+    mutating func record(room: Double, target: Double?, isHeating: Bool, isEco: Bool, energyWh: Double,
+                         outdoor: Double?, desk: DeskReading? = nil, humidity: Double? = nil, isOn: Bool?, isPresent: Bool, isVentOpen: Bool? = nil, outdoorHumidity: Double? = nil,
                          for id: String, at now: Date = Date()) -> Bool {
         let minute = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / 60).rounded(.down) * 60)
         var list = samples[id] ?? []
@@ -69,7 +72,7 @@ struct HeaterHistory {
                                                      outdoor: outdoor ?? last.outdoor,
                                                      isEco: last.isEco == true || isEco,
                                                      desk: desk?.temperature ?? last.desk,
-                                                     deskHumidity: desk?.humidity ?? last.deskHumidity,
+                                                     deskHumidity: desk?.humidity ?? humidity ?? last.deskHumidity,
                                                      isOn: isOn ?? last.isOn,
                                                      isPresent: last.isPresent == true || isPresent,
                                                      isVentOpen: isVentOpen ?? last.isVentOpen,
@@ -78,7 +81,7 @@ struct HeaterHistory {
         } else {
             list.append(TemperatureSample(time: minute, room: room, target: target, isHeating: isHeating,
                                           energyWh: energyWh, outdoor: outdoor, isEco: isEco,
-                                          desk: desk?.temperature, deskHumidity: desk?.humidity,
+                                          desk: desk?.temperature, deskHumidity: desk?.humidity ?? humidity,
                                           isOn: isOn, isPresent: isPresent, isVentOpen: isVentOpen,
                                           outdoorHumidity: outdoorHumidity))
             opened = true
@@ -113,7 +116,7 @@ struct HeaterHistory {
     }
 
     func save() {
-        let url = Self.fileURL
+        let url = fileURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(samples).write(to: url, options: .atomic)
     }
@@ -124,7 +127,7 @@ struct HeaterHistory {
 /// little to learn from over a winter.
 enum MinuteArchive {
     static let columns = ["time", "heater", "room", "target", "heating", "eco", "energy_wh", "outdoor",
-                          "desk", "desk_humidity", "on", "present", "vent", "outdoor_humidity"]
+                          "desk", "desk_humidity", "on", "present", "vent", "outdoor_humidity", "room_humidity", "co2"]
 
     private static let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Projects/HeaterBar/logs/minutes")
@@ -144,6 +147,19 @@ enum MinuteArchive {
 
     static func append(_ sample: TemperatureSample, heater: String) {
         write([line(sample, heater: heater)], day: sample.time)
+    }
+
+    /// A line for a device that is not a Philips heater (the Nest), from
+    /// values by column name; the other columns stay empty.
+    static func append(heater: String, at time: Date, values: [String: String]) {
+        let fields = columns.map { column -> String in
+            switch column {
+            case "time": return timeFormat.string(from: time)
+            case "heater": return heater
+            default: return values[column] ?? ""
+            }
+        }
+        write([fields.joined(separator: ",")], day: time)
     }
 
     /// Writes the days the archive does not have yet from the history, all
@@ -169,7 +185,7 @@ enum MinuteArchive {
         func number(_ value: Double?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "" }
         func flag(_ value: Bool?) -> String { value.map { $0 ? "1" : "0" } ?? "" }
         return [timeFormat.string(from: sample.time), heater.replacingOccurrences(of: ",", with: " "),
-                number(sample.room, "%.1f"), sample.target.map(String.init) ?? "", sample.isHeating ? "1" : "0",
+                number(sample.room, "%.1f"), sample.target.map { String(format: "%g", $0) } ?? "", sample.isHeating ? "1" : "0",
                 sample.isEco == true ? "1" : "0", number(sample.energyWh, "%.1f"), number(sample.outdoor, "%.1f"),
                 number(sample.desk, "%.2f"), number(sample.deskHumidity, "%.1f"),
                 flag(sample.isOn), flag(sample.isPresent), flag(sample.isVentOpen),

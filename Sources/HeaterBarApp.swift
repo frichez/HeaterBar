@@ -8,7 +8,7 @@ struct HeaterBarApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            HeaterPanel(store: appDelegate.store)
+            HeaterPanel(store: appDelegate.store, nest: appDelegate.nest)
         } label: {
             MenuBarIcon(store: appDelegate.store)
         }
@@ -23,6 +23,8 @@ struct HeaterBarApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = HeaterStore()
+    /// Only when a No Longer Evil API key is saved on this Mac.
+    let nest = NestThermostat()
     private var isPoweringOff = false
 
     override init() {
@@ -33,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                           object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.isPoweringOff = true }
         }
+        store.onIndoor = { [weak nest] indoor in nest?.indoor = indoor }
         openAtLoginOnce()
     }
 
@@ -100,11 +103,14 @@ struct MenuBarIcon: View {
 
 struct HeaterPanel: View {
     @ObservedObject var store: HeaterStore
+    let nest: NestThermostat?
+    /// The heater cards' height, which the Nest card takes too.
+    @State private var cardHeight: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Air+").font(.headline)
+                Text("Home climate").font(.headline)
                 Spacer()
                 if let outdoor = store.outdoor {
                     Label(String(format: "%.1f°", outdoor.temperature)
@@ -112,7 +118,7 @@ struct HeaterPanel: View {
                           systemImage: outdoor.symbol)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .help("Outdoor temperature and humidity in \(OutdoorWeather.place), from Open-Meteo. "
+                        .help("Outdoor temperature and humidity, from \(outdoor.sourceDescription). "
                               + "Cold air holds little water: warmed indoors, even 90 % outside becomes dry air.")
                 }
                 if store.isScanning {
@@ -121,6 +127,7 @@ struct HeaterPanel: View {
                 Button {
                     store.scan()
                     store.refresh()
+                    nest?.refresh()
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -128,6 +135,8 @@ struct HeaterPanel: View {
                 .disabled(store.isScanning)
                 .help("Search the network and refresh")
             }
+
+            if let nest { NestCard(nest: nest, height: cardHeight) }
 
             if store.heaters.isEmpty {
                 VStack(spacing: 6) {
@@ -140,6 +149,7 @@ struct HeaterPanel: View {
             } else {
                 ForEach(store.heaters) { heater in
                     HeaterCard(heater: heater, store: store)
+                        .background(GeometryReader { Color.clear.preference(key: CardHeight.self, value: $0.size.height) })
                 }
             }
 
@@ -168,7 +178,8 @@ struct HeaterPanel: View {
         .frame(width: 300)
         // Solid instead of the menu bar's default translucent material.
         .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-        .onAppear { store.refresh() }
+        .onAppear { store.refresh(); nest?.refresh() }
+        .onPreferenceChange(CardHeight.self) { cardHeight = $0 }
     }
 
     static func cost(_ kWh: Double) -> String {
@@ -183,6 +194,11 @@ struct HeaterPanel: View {
             .compactMap { $0 }
             .joined(separator: ", ")
     }
+}
+
+private struct CardHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 struct HeaterCard: View {
@@ -729,7 +745,8 @@ struct HeaterCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(heater.mode == nil)
+        // Unknown only until the first status, or switched off since launch on a CX3120.
+        .disabled(heater.mode == nil && heater.isOn != false)
         .help(isAutoLevel ? "The level \(heater.mode?.label ?? "Auto") is using now. \(mode.explanation)" : mode.explanation)
         .animation(.easeOut(duration: 0.2), value: isAutoLevel)
     }

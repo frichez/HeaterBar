@@ -11,6 +11,9 @@ struct TemperatureChart: View {
     /// 0 for today, 1 for yesterday, and so on.
     let daysBack: Int
     var showsHumidity = false
+    /// A thermostat's own program for the day shown, as steps: each
+    /// setpoint from its time on (the Nest).
+    var program: [(time: Date, temp: Double)] = []
     /// The tallest the plot grows; it shrinks to fit a smaller space.
     var chartHeight: CGFloat = 90
 
@@ -67,10 +70,23 @@ struct TemperatureChart: View {
         }
     }
 
+    /// Full when it fits; otherwise tighter, then without the room line (the
+    /// obvious one), then with shorter words: never wider than the card.
     private var legend: some View {
-        HStack(spacing: 12) {
-            legendItem(hasDesk ? "Heater" : "Room") {
-                Capsule().fill(Color.primary.opacity(0.85)).frame(width: 12, height: 2)
+        ViewThatFits(in: .horizontal) {
+            legendRow(spacing: 12)
+            legendRow(spacing: 8)
+            legendRow(spacing: 8, showsRoom: false)
+            legendRow(spacing: 6, showsRoom: false, short: true)
+        }
+    }
+
+    private func legendRow(spacing: CGFloat, showsRoom: Bool = true, short: Bool = false) -> some View {
+        HStack(spacing: spacing) {
+            if showsRoom || hasDesk {
+                legendItem(hasDesk ? "Heater" : "Room") {
+                    Capsule().fill(Color.primary.opacity(0.85)).frame(width: 12, height: 2)
+                }
             }
             if hasDesk {
                 legendItem("Desk") {
@@ -82,7 +98,14 @@ struct TemperatureChart: View {
                     .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
                     .frame(width: 12, height: 1)
             }
-            legendItem("Heating") {
+            if !program.isEmpty {
+                legendItem(short ? "Prog." : "Program", help: "The thermostat's weekly program, as it stands now") {
+                    Path { $0.move(to: .zero); $0.addLine(to: CGPoint(x: 12, y: 0)) }
+                        .stroke(Color.purple.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [1, 2]))
+                        .frame(width: 12, height: 1.5)
+                }
+            }
+            legendItem(short ? "Heat" : "Heating") {
                 RoundedRectangle(cornerRadius: 2).fill(Color.orange.opacity(0.3)).frame(width: 10, height: 8)
             }
             if !ecoSpans.isEmpty {
@@ -167,8 +190,15 @@ struct TemperatureChart: View {
     }
 
     @ChartContentBuilder private var temperatureMarks: some ChartContent {
+        ForEach(Array(programSteps.enumerated()), id: \.offset) { _, step in
+            LineMark(x: .value("Time", step.time), y: .value("Program", step.temp),
+                     series: .value("Series", "Program"))
+                .foregroundStyle(Color.purple.opacity(0.7))
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [1, 2]))
+                .interpolationMethod(.stepEnd)
+        }
         ForEach(visible.filter { $0.target != nil }) { sample in
-            LineMark(x: .value("Time", sample.time), y: .value("Target", Double(sample.target ?? 0)),
+            LineMark(x: .value("Time", sample.time), y: .value("Target", sample.target ?? 0),
                      series: .value("Series", "Target"))
                 .foregroundStyle(Color.secondary)
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -273,8 +303,17 @@ struct TemperatureChart: View {
         return spans
     }
 
+    /// The program within the plotted span, ending at its right edge.
+    private var programSteps: [(time: Date, temp: Double)] {
+        let end = daysBack == 0 ? max(Date(), day.start.addingTimeInterval(3600)) : day.end
+        let steps = program.filter { $0.time < end }
+        guard let last = steps.last else { return [] }
+        return steps + [(end, last.temp)]
+    }
+
     private var yDomain: ClosedRange<Double> {
-        let values = visible.map(\.room) + visible.compactMap(\.desk) + visible.compactMap { $0.target.map(Double.init) }
+        let values = visible.map(\.room) + visible.compactMap(\.desk) + visible.compactMap(\.target)
+            + programSteps.map(\.temp)
         guard let low = values.min(), let high = values.max() else { return 15...25 }
         return (low - 0.5).rounded(.down)...(high + 0.5).rounded(.up)
     }
@@ -337,7 +376,8 @@ struct DayPicker: View {
             dayArrow("chevron.left", enabled: daysBack < oldestDaysBack) { daysBack += 1 }
             Text(dayTitle)
                 .font(.system(size: 10, weight: .medium))
-                .frame(minWidth: 64)
+                .lineLimit(1)
+                .frame(minWidth: 58)
             dayArrow("chevron.right", enabled: daysBack > 0) { daysBack -= 1 }
         }
         .padding(2)

@@ -50,7 +50,7 @@ measure what it does to the humidity and the temperature.
 | oscillation | D0320F | 0 off; on is 45 on the CX3120, 17920 on the CX5120 (which is switched on with 17222) |
 | timer_step | D03110 | 0 off, 1 = 30 min, n = n − 1 hours. The card counts it down: the CX3120 reports the minutes left (D03211), the CX5120 only the setting, so HeaterBar counts from when it saw it set. Switching on clears a timer, so it can only be set while on |
 | estimated_watts | | from the level at Philips' rated power. CX3120: Low 800, Medium 1,200, High 2,000 W, fan 2 W (until 2026-10-28 10:4x: measured 900 / 1,100 / 1,900). CX5120: Low 1,200, High 2,000 W, fan 8 W (until 2026-10-28 19:1x it used the CX3120 figures). +3 W oscillating |
-| outdoor | | °C outside, from Open-Meteo (added 2026-10-28 10:1x) |
+| outdoor | | °C outside: from the Netatmo station's outdoor module (sheltered at the house) since 2026-11-26 12:0x, Open-Meteo's model before then and whenever Netatmo has nothing newer than 30 min (added 2026-10-28 10:1x) |
 | away | | 1 while nobody is at the Mac (see Eco when away) |
 | desk | | °C from the desk thermometer, on the Office lines only (added 2026-10-30 20:4x; files from that day on were given the empty columns) |
 | desk_humidity | | % from the desk thermometer |
@@ -116,3 +116,50 @@ then log in and flash in pvvx's
 heating, energy) for the graph, which shows one day at a time. `energy.json` keeps each heater's energy per day for good,
 for the total (click the energy line on a card to switch between today and the total) and for the day shown on the back. `logs/2026-10-28-office-raw-status.log` in this
 project is the raw capture from the day the codes were mapped.
+
+## Nest thermostat
+
+A Nest thermostat (Gen 2) running [No Longer Evil](https://nolongerevil.com) gets
+its own card, "Living room", below the heaters: room temperature and humidity,
+the target (0.5° steps, sent once the clicks stop), heating on or off, and
+whether the boiler is heating, in Eco or away. It is read once a minute through
+No Longer Evil's hosted API. A target change holds until the next change in
+the thermostat's own schedule, and can take a few minutes to reach a sleeping
+thermostat.
+
+The leaf button lowers the target to the thermostat's eco temperature (15°)
+until the program's next step, which then takes over; a second click goes back
+to the program at once. (The hosted API's "away" only arms the thermostat's own
+motion-based Eco, so it is not used.) A small green leaf beside the target is
+Nest's own, shown when the target saves energy. Under the temperatures, a strip
+shows today's program (darker is warmer) with the boiler's runs marked under it
+and the present as a white line, then the program's next two changes, e.g.
+"Next 22:30 → 19° · 07:00 → 20°". The line above the boiler time gives the last
+run and the day's starts ("Last ran 19:40–20:05 · 6 starts today"): many short
+runs mean the boiler is cycling. The target's help says until when it holds;
+the graph draws the program as a purple dotted step line. While the boiler heats, Nest's own estimate shows, e.g.
+"21° in 25 min".
+
+Beside the humidity, the living room's CO₂ in ppm comes from the Netatmo
+station's main module (see Outdoor temperature and humidity): orange above
+800 ppm, red above 1,200 ppm, when the room needs airing. It also goes into
+the archive's `co2` column on the Living room lines (from 2026-11-26 12:03).
+
+The card only appears when an API key (read and write, `nle_…`) is saved in
+`~/.config/nle/api_key`, never in this repository. The thermostat's minutes go
+in the same archive as the heaters', as `Living room`, with its humidity in
+`room_humidity`; the boiler starting and stopping is logged as an event. It
+drives the boiler, so its heating periods show when the radiators warm the
+rest of the house too.
+
+## Outdoor temperature and humidity
+
+The panel's header shows the outdoor temperature and humidity. They come from
+the Netatmo weather station's outdoor module, read every 5 minutes from
+Netatmo's cloud API (the module sends a reading about every 10 minutes). The
+keys are in `~/.config/netatmo/credentials.json` (`client_id`,
+`client_secret`, `refresh_token`), shared with `~/Projects/netatmo/netatmo.py`.
+Both write the new access and refresh tokens back to that file. Without the
+file, or when the latest Netatmo reading is older than 30 minutes, the values
+come from Open-Meteo's weather model for the house. Open-Meteo always supplies
+the weather symbol. The help on the label says which source is in use.

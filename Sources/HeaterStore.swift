@@ -192,6 +192,9 @@ final class HeaterStore: ObservableObject {
     @Published private(set) var history = HeaterHistory.load()
     @Published private(set) var ledger = EnergyLedger()
     @Published private(set) var outdoor: OutdoorWeather?
+    /// The Netatmo station's living-room reading, read with the outdoor one
+    /// and handed to the Nest card.
+    var onIndoor: ((NetatmoStation.Indoor?) -> Void)?
     @Published private(set) var awayActions: [String: AwayAction] = [:]
     /// Per heater, the timer step that switches it off: after a long absence
     /// for a heater in the Mac's room, after being on that long for the others.
@@ -289,12 +292,15 @@ final class HeaterStore: ObservableObject {
         // Heaters still set back from before a restart must come back on return.
         isAway = !awayRestore.isEmpty
         presence.start(away: isAway)
-        // Open-Meteo updates every 15 minutes; a failed fetch retries sooner.
+        // The Netatmo module reports about every 10 minutes (Open-Meteo every
+        // 15); a failed fetch retries sooner.
         Task { @MainActor in
             while true {
-                let weather = await OutdoorWeather.fetch()
+                let station = NetatmoStation.isConfigured ? await NetatmoStation.read() : nil
+                let weather = await OutdoorWeather.fetch(station: station?.outdoor)
                 if let weather { outdoor = weather }
-                try? await Task.sleep(for: .seconds(weather == nil ? 60 : 900))
+                if let station { onIndoor?(station.indoor) }
+                try? await Task.sleep(for: .seconds(weather == nil ? 60 : 300))
             }
         }
         // Steady heating between statuses is billed each minute, for heaters
@@ -403,6 +409,8 @@ final class HeaterStore: ObservableObject {
     func setTarget(_ target: Int, for id: String, reason: String = "you") {
         send(["D0310E": target], to: id, reason: reason, target: target)
     }
+
+    static let offModeCode = -16
 
     func setMode(_ mode: HeaterMode, for id: String) {
         guard let heater = heaters.first(where: { $0.id == id }), heater.mode != mode else { return }
@@ -830,7 +838,9 @@ final class HeaterStore: ObservableObject {
                 : reading
         }
         if let learns = status["D03180"] as? Int { heaters[index].autoLearns = learns != 0 }
-        if let raw = status["D0310C"] as? Int {
+        // Switched off, the CX3120 reports -16 instead of its mode: keep the
+        // mode it had, so it still shows and can be changed.
+        if let raw = status["D0310C"] as? Int, raw != Self.offModeCode {
             let mode = HeaterMode(code: raw, learns: heaters[index].autoLearns)
             if pending?.mode == nil || pending?.mode == mode { heaters[index].mode = mode }
         }
@@ -884,7 +894,7 @@ final class HeaterStore: ObservableObject {
         lastPower[id] = (watts, now)
         ledger.add(energyWh, for: id, at: now)
         if let room = heater.roomTemperature,
-           history.record(room: room, target: heater.target, isHeating: heater.isOn == true && heater.isHeating,
+           history.record(room: room, target: heater.target.map(Double.init), isHeating: heater.isOn == true && heater.isHeating,
                           isEco: awayRestore[id] != nil, energyWh: energyWh, outdoor: outdoor?.temperature,
                           desk: desk(for: heater, now: now), isOn: heater.isOn, isPresent: !presence.isAway,
                           isVentOpen: followsPresence(heater) ? ventOpenSince != nil : nil,
