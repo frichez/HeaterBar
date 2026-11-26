@@ -1,9 +1,10 @@
 import Foundation
+import SwiftUI
 
 /// The Netatmo weather station, from Netatmo's cloud API (the station has no
 /// local one): its outdoor module sits sheltered at the house, so it beats the
-/// weather model for the outdoor temperature and humidity, and its main module
-/// gives the living room's CO₂.
+/// weather model for the outdoor temperature and humidity; its main module
+/// gives the living room's CO₂, and an extra indoor module the bedroom's.
 ///
 /// The keys live in ~/.config/netatmo/credentials.json, shared with
 /// ~/Projects/netatmo/netatmo.py: {"client_id", "client_secret",
@@ -26,9 +27,19 @@ enum NetatmoStation {
         var measuredAt: Date
     }
 
+    /// An extra indoor module (NAModule4): the bedroom's, named "Chambre".
+    struct Room: Equatable {
+        var name: String
+        var temperature: Double?
+        var humidity: Double?
+        var co2: Int?
+        var measuredAt: Date
+    }
+
     struct Reading {
         var outdoor: Outdoor?
         var indoor: Indoor?
+        var bedroom: Room?
     }
 
     /// Readings older than this are not shown.
@@ -61,10 +72,23 @@ enum NetatmoStation {
             reading.indoor = Indoor(co2: number(main, "CO2").map { Int($0) }, noise: number(main, "Noise").map { Int($0) },
                                     measuredAt: at)
         }
+        let modules = station["modules"] as? [[String: Any]] ?? []
         // NAModule1 is the outdoor module.
-        let outdoor = (station["modules"] as? [[String: Any]])?.first { $0["type"] as? String == "NAModule1" }?["dashboard_data"] as? [String: Any]
+        let outdoor = modules.first { $0["type"] as? String == "NAModule1" }?["dashboard_data"] as? [String: Any]
         if let temperature = number(outdoor, "Temperature"), let at = time(outdoor) {
             reading.outdoor = Outdoor(temperature: temperature, humidity: number(outdoor, "Humidity"), measuredAt: at)
+        }
+        // NAModule4 is an extra indoor module: the one named like a bedroom,
+        // else the first.
+        let indoors = modules.filter { $0["type"] as? String == "NAModule4" }
+        let isBedroom = { (module: [String: Any]) in
+            ["chambre", "bedroom"].contains { (module["module_name"] as? String)?.lowercased().contains($0) == true }
+        }
+        if let module = indoors.first(where: isBedroom) ?? indoors.first,
+           let dashboard = module["dashboard_data"] as? [String: Any], let at = time(dashboard) {
+            reading.bedroom = Room(name: module["module_name"] as? String ?? "Bedroom",
+                                   temperature: number(dashboard, "Temperature"), humidity: number(dashboard, "Humidity"),
+                                   co2: number(dashboard, "CO2").map { Int($0) }, measuredAt: at)
         }
         return reading
     }
@@ -123,5 +147,26 @@ enum NetatmoStation {
         guard FileManager.default.createFile(atPath: temporary.path, contents: data,
                                              attributes: [.posixPermissions: 0o600]) else { return }
         _ = try? FileManager.default.replaceItemAt(credentials, withItemAt: temporary)
+    }
+}
+
+/// How fresh a room's air is from its CO₂, in the Netatmo app's colours
+/// (its scale runs green from 400 to red at 2,000 ppm), the same on every card.
+enum CO2Level {
+    static func color(_ ppm: Int) -> Color {
+        ppm < 1000 ? .green : ppm < 1400 ? .yellow : ppm < 1700 ? .orange : .red
+    }
+
+    /// The Netatmo app's word for it, in English.
+    static func name(_ ppm: Int) -> String {
+        ppm < 1000 ? "good" : ppm < 1400 ? "fair" : ppm < 1700 ? "poor" : "bad"
+    }
+
+    static func advice(_ ppm: Int) -> String {
+        "Air quality \(name(ppm)). "
+            + (ppm < 1000 ? "No need to air the room."
+               : ppm < 1400 ? "Airing soon would help."
+               : "Open a window for a few minutes.")
+            + " Green below 1,000 ppm, yellow to 1,400, orange to 1,700, red above, as in the Netatmo app."
     }
 }

@@ -195,6 +195,17 @@ final class HeaterStore: ObservableObject {
     /// The Netatmo station's living-room reading, read with the outdoor one
     /// and handed to the Nest card.
     var onIndoor: ((NetatmoStation.Indoor?) -> Void)?
+    /// The Netatmo module in the bedroom, shown on the Bathroom card (the
+    /// other upstairs room). Not archived: Netatmo keeps its history.
+    @Published private(set) var bedroom: NetatmoStation.Room?
+    private static let bedroomCard = "Bathroom"
+
+    /// The bedroom's reading for `heater`'s card, while it is recent.
+    func bedroom(for heater: HeaterState, now: Date = Date()) -> NetatmoStation.Room? {
+        guard heater.name == Self.bedroomCard, let bedroom,
+              now.timeIntervalSince(bedroom.measuredAt) < NetatmoStation.maxAge else { return nil }
+        return bedroom
+    }
     @Published private(set) var awayActions: [String: AwayAction] = [:]
     /// Per heater, the timer step that switches it off: after a long absence
     /// for a heater in the Mac's room, after being on that long for the others.
@@ -299,7 +310,10 @@ final class HeaterStore: ObservableObject {
                 let station = NetatmoStation.isConfigured ? await NetatmoStation.read() : nil
                 let weather = await OutdoorWeather.fetch(station: station?.outdoor)
                 if let weather { outdoor = weather }
-                if let station { onIndoor?(station.indoor) }
+                if let station {
+                    onIndoor?(station.indoor)
+                    bedroom = station.bedroom
+                }
                 try? await Task.sleep(for: .seconds(weather == nil ? 60 : 300))
             }
         }

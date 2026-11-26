@@ -320,7 +320,6 @@ final class NestThermostat: ObservableObject {
             "eco": status.isEco || status.isAway ? "1" : "0",
             "on": status.isOn ? "1" : "0",
             "room_humidity": status.humidity.map { String(format: "%.0f", $0) } ?? "",
-            "co2": co2.map(String.init) ?? "",
         ])
     }
 
@@ -487,13 +486,13 @@ struct NestCard: View {
                             .fixedSize()
                         VStack(alignment: .leading, spacing: 2) {
                             if let humidity = status?.humidity {
-                                Label("\(Int(humidity.rounded()))%", systemImage: "humidity.fill")
+                                Label { Text(verbatim: "\(Int(humidity.rounded()))%") } icon: { Image(systemName: "humidity.fill") }
                                     .foregroundStyle(humidity > 60 ? Color.blue : humidity < 35 ? Color.orange : Color.secondary)
                                     .help("Humidity measured by the thermostat")
                             }
                             if let co2 = nest.co2 {
-                                Label("\(co2)", systemImage: "carbon.dioxide.cloud")
-                                    .foregroundStyle(co2 > 1200 ? Color.red : co2 > 800 ? Color.orange : Color.secondary)
+                                Label { Text(verbatim: String(co2)) } icon: { Image(systemName: "carbon.dioxide.cloud") }
+                                    .foregroundStyle(CO2Level.color(co2))
                                     .help(co2Help(co2))
                             }
                         }
@@ -698,12 +697,8 @@ struct NestCard: View {
     }
 
     private func co2Help(_ ppm: Int) -> String {
-        let advice = ppm > 1200 ? "Stale air: open a window for a few minutes."
-            : ppm > 800 ? "The air is getting stale: airing soon would help."
-            : "Fresh air."
         let at = nest.indoor.map { " at " + $0.measuredAt.formatted(date: .omitted, time: .shortened) } ?? ""
-        return "CO₂ in the living room: \(ppm) ppm, from the Netatmo station\(at). \(advice) "
-            + "Below 800 ppm is fresh, above 1,200 ppm the room needs airing."
+        return "CO₂ in the living room: \(ppm) ppm, from the Netatmo station\(at). " + CO2Level.advice(ppm)
     }
 
     private var ecoButton: some View {

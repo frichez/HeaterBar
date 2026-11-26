@@ -141,9 +141,9 @@ the graph draws the program as a purple dotted step line. While the boiler heats
 "21° in 25 min".
 
 Beside the humidity, the living room's CO₂ in ppm comes from the Netatmo
-station's main module (see Outdoor temperature and humidity): orange above
-800 ppm, red above 1,200 ppm, when the room needs airing. It also goes into
-the archive's `co2` column on the Living room lines (from 2026-11-26 12:03).
+station's main module (see Outdoor temperature and humidity), in the Netatmo
+app's colours: green below 1,000 ppm, yellow to 1,400, orange to 1,700, red
+above. It is not archived: Netatmo keeps its history.
 
 The card only appears when an API key (read and write, `nle_…`) is saved in
 `~/.config/nle/api_key`, never in this repository. The thermostat's minutes go
@@ -163,3 +163,8 @@ Both write the new access and refresh tokens back to that file. Without the
 file, or when the latest Netatmo reading is older than 30 minutes, the values
 come from Open-Meteo's weather model for the house. Open-Meteo always supplies
 the weather symbol. The help on the label says which source is in use.
+
+The Bathroom card also shows the bedroom, the other room upstairs, from the
+station's extra indoor module (named "Chambre"): "Bedroom 20.5° · 51 % ·
+1497 ppm", with the CO₂ in the same colours as the Living room's. Netatmo's
+readings are not archived here, since its API keeps their history.

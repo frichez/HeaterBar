@@ -474,6 +474,10 @@ struct HeaterCard: View {
                 .opacity(isOn ? 1 : 0.6)
             }
 
+            if let bedroom = store.bedroom(for: heater) {
+                bedroomRow(bedroom)
+            }
+
             HStack(spacing: 4) {
                 // The CX5120 has two heat levels, no Medium. Auto or Auto+, as set in Air+.
                 ForEach(HeaterMode.allCases.filter { mode in
@@ -646,6 +650,33 @@ struct HeaterCard: View {
     /// and throat suffer.
     /// Records by hand whether the window vent is open, so the logs show what
     /// it does to the humidity and the temperature.
+    /// The bedroom next door, from its Netatmo module: "Bedroom 20.5°", then
+    /// the humidity and CO₂ with their icons as on the Living room card, the
+    /// CO₂ coloured by how stale the air is.
+    private func bedroomRow(_ bedroom: NetatmoStation.Room) -> some View {
+        let at = bedroom.measuredAt.formatted(date: .omitted, time: .shortened)
+        return HStack(spacing: 8) {
+            Label {
+                Text(verbatim: "Bedroom" + (bedroom.temperature.map { String(format: " %.1f°", $0) } ?? ""))
+            } icon: {
+                Image(systemName: "bed.double")
+            }
+            if let humidity = bedroom.humidity {
+                Label { Text(verbatim: String(format: "%.0f%%", humidity)) } icon: { Image(systemName: "humidity.fill") }
+            }
+            if let co2 = bedroom.co2 {
+                Label { Text(verbatim: String(co2)) } icon: { Image(systemName: "carbon.dioxide.cloud") }
+                    .foregroundStyle(CO2Level.color(co2))
+            }
+        }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .lineLimit(1)
+        .help("The bedroom, from its Netatmo module (\(bedroom.name), \(at)): not this room, the other one upstairs."
+              + (bedroom.co2.map { " CO₂ \($0) ppm. " + CO2Level.advice($0) } ?? ""))
+    }
+
     private var ventButton: some View {
         let since = store.ventOpenSince
         let isOpen = since != nil
