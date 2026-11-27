@@ -303,8 +303,9 @@ final class HeaterStore: ObservableObject {
         // Heaters still set back from before a restart must come back on return.
         isAway = !awayRestore.isEmpty
         presence.start(away: isAway)
-        // The Netatmo module reports about every 10 minutes (Open-Meteo every
-        // 15); a failed fetch retries sooner.
+        // Every 10 minutes: the Netatmo modules report about that often
+        // (Open-Meteo every 15), and none of it drives a heater. A failed
+        // fetch retries after a minute.
         Task { @MainActor in
             while true {
                 let station = NetatmoStation.isConfigured ? await NetatmoStation.read() : nil
@@ -314,7 +315,7 @@ final class HeaterStore: ObservableObject {
                     onIndoor?(station.indoor)
                     bedroom = station.bedroom
                 }
-                try? await Task.sleep(for: .seconds(weather == nil ? 60 : 300))
+                try? await Task.sleep(for: .seconds(weather == nil ? 60 : 600))
             }
         }
         // Steady heating between statuses is billed each minute, for heaters

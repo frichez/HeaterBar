@@ -67,7 +67,10 @@ struct StatusLog {
 
     /// Anything else worth a line of its own, e.g. "unreachable".
     func recordEvent(_ text: String, heater: String, at now: Date = Date()) {
+        // One line per event, whatever the text: line breaks (a system
+        // error's description has some) would split the row in a spreadsheet.
         let event = text.replacingOccurrences(of: ",", with: ";").replacingOccurrences(of: "\"", with: "")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let fields = [Self.timeFormat.string(from: now), heater.replacingOccurrences(of: ",", with: " ")]
             + Array(repeating: "", count: Self.columns.count - 3) + [event]
         Self.append(fields.joined(separator: ","), day: now)
@@ -76,6 +79,37 @@ struct StatusLog {
     /// The app's copy of a day's file, e.g. to open it in a spreadsheet.
     static func fileURL(for day: Date = Date()) -> URL {
         folders[0].url.appendingPathComponent(dayFormat.string(from: day) + ".csv")
+    }
+
+    /// A copy of a day's log for the spreadsheet app, in this Mac's own
+    /// convention. The log itself stays comma-separated with decimal points
+    /// (scripts read it), but where the decimal separator is a comma, as in
+    /// Belgium, Numbers and Excel expect semicolons between fields and read
+    /// "19.4" as text. The copy goes to the caches folder, replaced each time.
+    static func spreadsheetCopy(of url: URL, locale: Locale = .current) -> URL? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let decimal = locale.decimalSeparator ?? "."
+        guard decimal == "," else { return url }
+        let isDecimal = { (value: String) in
+            value.contains(".") && Double(value) != nil && value.allSatisfy { $0.isNumber || $0 == "." || $0 == "-" }
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            line.split(separator: ",", omittingEmptySubsequences: false).map { field -> String in
+                var value = String(field)
+                if isDecimal(value) { value = value.replacingOccurrences(of: ".", with: decimal) }
+                return value.contains(";") ? "\"" + value + "\"" : value
+            }.joined(separator: ";")
+        }
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("HeaterBar", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let copy = folder.appendingPathComponent("HeaterBar log " + url.lastPathComponent)
+        do {
+            try lines.joined(separator: "\n").write(to: copy, atomically: true, encoding: .utf8)
+            return copy
+        } catch {
+            return nil
+        }
     }
 
     private static func append(_ line: String, day: Date) {

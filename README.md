@@ -23,7 +23,12 @@ The first run adds HeaterBar to the login items, so it opens when you log in
 `~/Library/Application Support/HeaterBar/logs/YYYY-MM-DD.csv`, kept 30 days: one
 line each time a heater's state changes (room-only changes are not logged).
 The table button at the bottom of the menu opens today's file in your
-spreadsheet app.
+spreadsheet app. Where the region uses a decimal comma (Belgium), Numbers and
+Excel expect semicolons between fields, so the button opens a converted copy
+instead: semicolons, decimal commas, and the event in quotes when it contains
+a ";". The copy is `~/Library/Caches/HeaterBar/HeaterBar log YYYY-MM-DD.csv`,
+replaced each time. The log itself stays comma-separated for scripts. An
+event is always one line: line breaks in its text become spaces.
 A copy of each file is kept for good in this project's `logs/` folder (not
 in git: it is personal data).
 
@@ -140,6 +145,46 @@ runs mean the boiler is cycling. The target's help says until when it holds;
 the graph draws the program as a purple dotted step line. While the boiler heats, Nest's own estimate shows, e.g.
 "21° in 25 min".
 
+Beside the Wi-Fi icon, a house means home, and an orange walking figure
+means away: Nest's own Auto-Away (its motion sensor saw no one for a while,
+`auto_away` in the status's shared bucket, read-only: 0 home, 2 away), or the
+phones' away below. Away set by hand isn't shown. The thermostat has no away
+on its menu, and the No Longer Evil app's away (`away` in the device bucket)
+and the API's /away (the user bucket) never reach this Gen 2. The help says
+whether Auto-Away is on (`auto_away_enable` in the device bucket, and
+`auto_away_learning` is `ready`).
+
+**Phone away.** When the family's phones are set up (see below), the house is
+a button. Click it to let the phones send the Nest away and back; it turns
+blue while this is on, and its help says who is home. As soon as a read finds
+nobody home, the Nest's
+target goes to its eco temperature (15°). As soon as a phone is
+back, the target returns to the program's temperature. The API's away isn't
+used: on 2026-11-26 away set in the No Longer Evil app (it writes `away` in
+the device bucket; the API's /away writes the user bucket) never reached the
+thermostat, whose screen kept showing 20° and no away. The structure bucket,
+where Nest kept away, has no away flag on this server. While away,
+the schedule's next step is undone, at most every 15 minutes. A target set by
+hand (on the thermostat, or with the card's buttons) ends the away: someone
+is home without a phone. Only a change in who is home acts, so the phones
+don't fight that person. Switching phone away off while away goes back to
+the program. When who is home isn't known (the presence service not
+running, unable to read the router, or its reply over 25 minutes old),
+nothing is decided. Each command is in the event log, marked
+"(phones)".
+
+Who is home comes from the local presence service at
+`http://127.0.0.1:8787/presence` (PresenceBar, on this Mac), which reads the
+family's iPhones from the TP-Link Archer router's client list. HeaterBar
+reads it every minute while phone away is on (a local read costs nothing, so
+away follows the service's own 10-minute router check with almost no delay), and at once when it is
+switched on; while it is off, it isn't read. Whether a phone that just left
+the Wi-Fi still counts as home is the service's call. HeaterBar no longer
+signs in to the router itself: the router allows one admin session at a
+time, so two apps reading it shut each other out. The event log records a
+change in who is home and a failed read, on the first try and then hourly
+("presence read failed (service not running), try 1").
+
 Beside the humidity, the living room's CO₂ in ppm comes from the Netatmo
 station's main module (see Outdoor temperature and humidity), in the Netatmo
 app's colours: green below 1,000 ppm, yellow to 1,400, orange to 1,700, red
@@ -155,7 +200,7 @@ rest of the house too.
 ## Outdoor temperature and humidity
 
 The panel's header shows the outdoor temperature and humidity. They come from
-the Netatmo weather station's outdoor module, read every 5 minutes from
+the Netatmo weather station's outdoor module, read every 10 minutes from
 Netatmo's cloud API (the module sends a reading about every 10 minutes). The
 keys are in `~/.config/netatmo/credentials.json` (`client_id`,
 `client_secret`, `refresh_token`), shared with `~/Projects/netatmo/netatmo.py`.

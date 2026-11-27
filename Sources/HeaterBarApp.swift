@@ -160,7 +160,7 @@ struct HeaterPanel: View {
                 Button {
                     let url = StatusLog.fileURL()
                     if FileManager.default.fileExists(atPath: url.path) {
-                        NSWorkspace.shared.open(url)
+                        NSWorkspace.shared.open(StatusLog.spreadsheetCopy(of: url) ?? url)
                     } else {
                         NSWorkspace.shared.open(url.deletingLastPathComponent())
                     }

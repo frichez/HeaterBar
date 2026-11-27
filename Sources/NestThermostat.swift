@@ -20,6 +20,8 @@ final class NestThermostat: ObservableObject {
         var isOn: Bool
         var isHeating: Bool
         var isEco: Bool
+        /// Away by Nest's Auto-Away, when its motion sensor saw no one for a
+        /// while: the only away the thermostat acts on here (see parse).
         var isAway: Bool
         /// When the thermostat itself last reported: it sleeps between its
         /// check-ins, so a change can take a few minutes to reach it.
@@ -36,6 +38,8 @@ final class NestThermostat: ObservableObject {
         var ecoTemperature: Double = 15
         /// Wi-Fi signal in dBm.
         var signal: Int?
+        /// Whether Nest's Auto-Away (from its motion sensor) is switched on.
+        var autoAwayEnabled = false
 
         /// The next step of the program, whatever its temperature.
         func nextStep(after now: Date = Date()) -> Date? {
@@ -139,6 +143,7 @@ final class NestThermostat: ObservableObject {
     private var deviceID: String?
     private var timer: Timer?
     private var recordTimer: Timer?
+    private var phoneTimer: Timer?
     private var lastFetched: Date?
     /// A setpoint just sent, shown until the thermostat reports it back.
     private var pendingTarget: (value: Double, until: Date)?
@@ -161,6 +166,20 @@ final class NestThermostat: ObservableObject {
         recordTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.recordMinute() }
         }
+        if FamilyPhones.isConfigured {
+            // The first read waits for the thermostat's first status, which
+            // the decision needs.
+            Task {
+                try? await Task.sleep(for: .seconds(15))
+                checkPhones()
+            }
+            // A local read costs nothing, so every minute: away then follows
+            // the presence service's own router check (every 10 minutes)
+            // with almost no added delay.
+            phoneTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkPhones() }
+            }
+        }
     }
 
     func refresh() {
@@ -171,6 +190,7 @@ final class NestThermostat: ObservableObject {
     /// clicks make one change on the thermostat.
     func adjustTarget(by step: Double) {
         guard let current = status?.target else { return }
+        endPhoneAway(because: "target set by you")
         let target = min(max(current + step, Self.targetRange.lowerBound), Self.targetRange.upperBound)
         status?.target = target
         pendingTarget = (target, Date().addingTimeInterval(600))
@@ -195,6 +215,7 @@ final class NestThermostat: ObservableObject {
 
     func setEco(_ isEco: Bool) {
         guard let status else { return }
+        endPhoneAway(because: isEco ? "eco set by you" : "eco switched off by you")
         targetSend?.cancel()
         let target: Double
         if isEco {
@@ -218,9 +239,141 @@ final class NestThermostat: ObservableObject {
     }
 
     func setOn(_ isOn: Bool) {
+        endPhoneAway(because: isOn ? "heating switched on by you" : "heating switched off by you")
         status?.isOn = isOn
         if !isOn { status?.isHeating = false }
         Task { await command("mode", ["mode": isOn ? "heat" : "off"], log: isOn ? "heat on" : "heat off") }
+    }
+
+    // MARK: - Away by the family's phones
+
+    /// Who is home, from the family's iPhones on the Wi-Fi.
+    @Published private(set) var phones: FamilyPhones.Reading?
+    /// Whether the phones send the Nest away and back (the house icon).
+    @Published private(set) var followsPhones = UserDefaults.standard.bool(forKey: "nestFollowsPhones")
+    /// Whether the phones sent it away and it is still away. On this Gen 2
+    /// the hosted API's "away" only arms the motion-based Eco, so away is the
+    /// target lowered to the eco temperature (15°), held across the
+    /// schedule's steps, and home is the program's temperature again.
+    @Published private(set) var isPhoneAway = UserDefaults.standard.bool(forKey: "nestPhoneAway")
+    private var checkingPhones = false
+    private var phoneFailures = 0
+    private var lastHoldSent: Date?
+
+    func setFollowsPhones(_ on: Bool) {
+        followsPhones = on
+        UserDefaults.standard.set(on, forKey: "nestFollowsPhones")
+        StatusLog().recordEvent("nest phone away \(on ? "on" : "off") (you)", heater: Self.name)
+        if on {
+            // A fresh read right away; nobody home then counts as a change,
+            // so the Nest goes away at once.
+            UserDefaults.standard.set(false, forKey: "nestNobodyHome")
+            checkPhones()
+        } else {
+            // Who is home is only read while this is on.
+            phones = nil
+            if isPhoneAway { comeHome(log: "home: phone away switched off, target %.1f (program)") }
+        }
+    }
+
+    func checkPhones() {
+        guard followsPhones, !checkingPhones else { return }
+        checkingPhones = true
+        Task {
+            defer { checkingPhones = false }
+            // No reading (the presence service not running, unable to read
+            // the router, or stale): nothing is decided, the Nest stays as it is.
+            guard let reading = await FamilyPhones.read(), followsPhones else {
+                guard followsPhones else { return }
+                phoneFailures += 1
+                if phoneFailures == 1 || phoneFailures.isMultiple(of: 60) {
+                    StatusLog().recordEvent("presence read failed (\(FamilyPhones.lastError ?? "no reply")), try \(phoneFailures)",
+                                            heater: Self.name)
+                }
+                return
+            }
+            if phoneFailures > 0 {
+                StatusLog().recordEvent("presence read again after \(phoneFailures) failed reads", heater: Self.name)
+            }
+            phoneFailures = 0
+            if phones?.home != reading.home {
+                StatusLog().recordEvent("phones home: " + (reading.home.isEmpty ? "nobody" : reading.home.joined(separator: ", ")),
+                                        heater: Self.name)
+            }
+            phones = reading
+            // Wait for the thermostat's first reading before deciding.
+            guard status != nil else { return }
+            // Only a change acts, so a target set by hand while the phones
+            // say nobody is home (a guest without one) is left alone.
+            let wasNobody = UserDefaults.standard.bool(forKey: "nestNobodyHome")
+            UserDefaults.standard.set(reading.nobodyHome, forKey: "nestNobodyHome")
+            guard followsPhones else { return }
+            if reading.nobodyHome, !wasNobody, !isPhoneAway {
+                goAway()
+            } else if !reading.nobodyHome, isPhoneAway {
+                comeHome(log: "home: " + reading.home.joined(separator: ", ") + " back, target %.1f (program)")
+            }
+        }
+    }
+
+    private func setPhoneAway(_ away: Bool) {
+        isPhoneAway = away
+        UserDefaults.standard.set(away, forKey: "nestPhoneAway")
+    }
+
+    private func goAway() {
+        guard let status, status.isOn else { return }
+        setPhoneAway(true)
+        targetSend?.cancel()
+        setEcoUntil(nil)
+        let target = status.ecoTemperature
+        self.status?.target = target
+        pendingTarget = (target, Date().addingTimeInterval(600))
+        lastHoldSent = Date()
+        Task {
+            await command("temperature", ["value": target, "mode": "heat", "scale": "C"],
+                          log: String(format: "away: no family phone on the Wi-Fi, target %.1f", target), by: "phones")
+        }
+    }
+
+    private func comeHome(log: String) {
+        setPhoneAway(false)
+        guard let status, status.isOn else { return }
+        targetSend?.cancel()
+        let target = status.programTemperature() ?? status.target
+        guard abs(target - status.target) >= 0.05 else { return }
+        self.status?.target = target
+        pendingTarget = (target, Date().addingTimeInterval(600))
+        Task {
+            await command("temperature", ["value": target, "mode": "heat", "scale": "C"],
+                          log: String(format: log, target), by: "phones")
+        }
+    }
+
+    /// Something else changed the target while the phones hold it away:
+    /// the schedule's next step (undone, at most every 15 minutes), or a
+    /// hand on the dial (then someone is home without a phone, and away ends).
+    private func holdPhoneAway(_ next: Status) {
+        guard isPhoneAway, pendingTarget == nil, next.isOn, abs(next.target - next.ecoTemperature) >= 0.3 else { return }
+        if let program = next.programTemperature(), abs(next.target - program) < 0.3 {
+            guard lastHoldSent.map({ Date().timeIntervalSince($0) > 900 }) ?? true else { return }
+            lastHoldSent = Date()
+            let target = next.ecoTemperature
+            status?.target = target
+            pendingTarget = (target, Date().addingTimeInterval(600))
+            Task {
+                await command("temperature", ["value": target, "mode": "heat", "scale": "C"],
+                              log: String(format: "away held over the schedule's step, target %.1f", target), by: "phones")
+            }
+        } else {
+            endPhoneAway(because: String(format: "target %.1f set on the thermostat", next.target))
+        }
+    }
+
+    private func endPhoneAway(because reason: String) {
+        guard isPhoneAway else { return }
+        setPhoneAway(false)
+        StatusLog().recordEvent("nest phone away ended: \(reason)", heater: Self.name)
     }
 
     // MARK: - API
@@ -249,6 +402,7 @@ final class NestThermostat: ObservableObject {
             status = next
             problem = nil
             lastFetched = Date()
+            holdPhoneAway(next)
             // Eco ends at the program's next step, or when someone sets
             // another target (on the thermostat, say).
             if let until = ecoUntil, Date() >= until || (pendingTarget == nil && next.target != next.ecoTemperature) {
@@ -323,15 +477,15 @@ final class NestThermostat: ObservableObject {
         ])
     }
 
-    private func command(_ path: String, _ body: [String: Any], log: String) async {
+    private func command(_ path: String, _ body: [String: Any], log: String, by who: String = "you") async {
         guard let deviceID else { return }
         do {
             let reply = try await request("thermostat/\(deviceID)/\(path)", body: body)
             let ok = reply["success"] as? Bool == true
-            StatusLog().recordEvent("nest \(log) (you): \(ok ? "accepted" : "refused")", heater: Self.name)
+            StatusLog().recordEvent("nest \(log) (\(who)): \(ok ? "accepted" : "refused")", heater: Self.name)
             if !ok { problem = "Command refused" }
         } catch {
-            StatusLog().recordEvent("nest \(log) (you): no reply", heater: Self.name)
+            StatusLog().recordEvent("nest \(log) (\(who)): no reply", heater: Self.name)
             problem = "Command not sent"
         }
         try? await Task.sleep(for: .seconds(3))
@@ -384,13 +538,21 @@ final class NestThermostat: ObservableObject {
             }
         }
         let stamp = (state.first { $0.key.hasPrefix("device.") }?.value as? [String: Any])?["object_timestamp"] as? NSNumber
+        // Only Nest's own Auto-Away counts: `auto_away` in shared, read-only,
+        // 0 home, 2 away (No Longer Evil's docs), so above 0 is away. Away set
+        // by hand (the No Longer Evil app writes `away` in the device bucket,
+        // the API's /away the user bucket's) never reaches this Gen 2: tested
+        // 2026-11-26, its screen kept 20° and no away, and the device flag
+        // stayed set on the server after the app showed home again. The
+        // thermostat has no away of its own on its menu either.
+        let autoAway = ((shared["auto_away"] as? NSNumber)?.intValue ?? 0) > 0
         return Status(room: room,
                       humidity: (device?["current_humidity"] as? NSNumber)?.doubleValue,
                       target: (target * 2).rounded() / 2,
                       isOn: (shared["target_temperature_type"] as? String) != "off",
                       isHeating: shared["hvac_heater_state"] as? Bool == true,
                       isEco: eco.map { $0 != "schedule" } ?? false,
-                      isAway: bucket("structure")?["away"] as? Bool == true,
+                      isAway: autoAway,
                       reportedAt: stamp.map { Date(timeIntervalSince1970: $0.doubleValue) },
                       schedule: schedule,
                       reachesTargetAt: (device?["time_to_target"] as? NSNumber).flatMap { value in
@@ -404,7 +566,10 @@ final class NestThermostat: ObservableObject {
                           // Nest reports the strength without its sign.
                           let rssi = value.intValue
                           return rssi > 0 ? -rssi : rssi
-                      })
+                      },
+                      // Auto-Away only acts once Nest trusts its sensor ("ready").
+                      autoAwayEnabled: device?["auto_away_enable"] as? Bool == true
+                          && (shared["auto_away_learning"] as? String).map { $0 == "ready" } ?? true)
     }
 }
 
@@ -459,6 +624,7 @@ struct NestCard: View {
                     HStack(spacing: 5) {
                         Text(NestThermostat.name).font(.system(.body, weight: .semibold))
                         signalIcon
+                        awayIcon
                     }
                     HStack(spacing: 4) {
                         if status == nil, nest.problem == nil { ProgressView().controlSize(.mini) }
@@ -740,6 +906,61 @@ struct NestCard: View {
             : calendar.isDateInTomorrow(next.date) ? "tomorrow \(time)"
             : next.date.formatted(.dateTime.weekday(.abbreviated)) + " " + time
         return ("Target", "This target holds until \(when), when the schedule sets \(Self.degrees(next.temp)). " + hint)
+    }
+
+    /// Home or away. With the family's phones set up, the icon is a button
+    /// that lets the phones send the Nest away and back; its help says who
+    /// is home.
+    @ViewBuilder private var awayIcon: some View {
+        if let status, nest.problem == nil {
+            let away = status.isAway || nest.isPhoneAway
+            let icon = Image(systemName: away ? "figure.walk.departure" : "house.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(away ? Color.orange : nest.followsPhones ? Color.accentColor : Color.secondary)
+            if FamilyPhones.isConfigured {
+                Button { nest.setFollowsPhones(!nest.followsPhones) } label: {
+                    icon.frame(width: 16, height: 16).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(awayHelp(status))
+            } else {
+                icon.help(awayHelp(status))
+            }
+        }
+    }
+
+    private func awayHelp(_ status: NestThermostat.Status) -> String {
+        var lines: [String] = []
+        if let phones = nest.phones {
+            lines.append(phones.home.isEmpty ? "Nobody at home." : "At home: " + phones.home.joined(separator: ", ") + ".")
+            if !phones.home.isEmpty, !phones.away.isEmpty {
+                lines.append("Out: " + phones.away.map { person in
+                    person.who + (person.lastSeen.map { last in
+                        " (last on the Wi-Fi " + (Calendar.current.isDateInToday(last)
+                            ? last.formatted(date: .omitted, time: .shortened)
+                            : last.formatted(.dateTime.weekday(.abbreviated).hour().minute())) + ")"
+                    } ?? "")
+                }.joined(separator: ", ") + ".")
+            }
+            lines.append("From the family's phones on the Wi-Fi, checked "
+                         + phones.checkedAt.formatted(date: .omitted, time: .shortened) + ".")
+        } else if FamilyPhones.isConfigured {
+            lines.append(nest.followsPhones ? "Who is home: not known yet (the presence service on this Mac isn't answering)."
+                                            : "Who is home is only checked while phone away is on.")
+        }
+        let eco = Self.degrees(status.ecoTemperature)
+        lines.append(nest.isPhoneAway ? "Away: no family phone is on the Wi-Fi, so the Nest holds \(eco) until one is back."
+                     : status.isAway ? "Away: Nest's Auto-Away saw no one for a while, so it holds the eco temperature." 
+                     : "Home: Nest follows its program.")
+        if FamilyPhones.isConfigured {
+            lines.append(nest.followsPhones
+                ? "Phone away is on: as soon as no family phone is on the Wi-Fi, the Nest goes to \(eco), and back to its program as soon as one is back. Click to switch it off."
+                : "Phone away is off. Click to switch it on: as soon as no family phone is on the Wi-Fi, the Nest goes to \(eco), and back to its program as soon as one is back.")
+        }
+        lines.append(status.autoAwayEnabled
+            ? "Nest's own Auto-Away is on too: it goes away by itself when its motion sensor sees no one for a while."
+            : "Nest's own Auto-Away is off.")
+        return lines.joined(separator: "\n")
     }
 
     @ViewBuilder private var signalIcon: some View {
