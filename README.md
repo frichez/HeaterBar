@@ -147,12 +147,18 @@ the graph draws the program as a purple dotted step line. While the boiler heats
 
 Beside the Wi-Fi icon, a house means home, and an orange walking figure
 means away: Nest's own Auto-Away (its motion sensor saw no one for a while,
-`auto_away` in the status's shared bucket, read-only: 0 home, 2 away), or the
-phones' away below. Away set by hand isn't shown. The thermostat has no away
+`auto_away` in the status's shared bucket, read-only: 0 home, above 0 no one
+seen), counted only while Auto-Away is on, or the phones' away below. The
+sensor's flag is set even with Auto-Away off, and the thermostat then ignores
+it (2026-11-27: `auto_away` 1, target 20°, eco "schedule"). A person icon before it
+always shows the sensor's own state, Auto-Away on or off: a standing figure
+when it has seen someone recently, a crossed-out person when it has seen no
+one for a while. Its help says since when (and, with Auto-Away on, that no
+one seen sends the Nest away), and each change is in the event log ("nest
+sensor: no one seen"). Away set by hand isn't shown. The thermostat has no away
 on its menu, and the No Longer Evil app's away (`away` in the device bucket)
-and the API's /away (the user bucket) never reach this Gen 2. The help says
-whether Auto-Away is on (`auto_away_enable` in the device bucket, and
-`auto_away_learning` is `ready`).
+and the API's /away (the user bucket) never reach this Gen 2. Auto-Away counts as on when `auto_away_enable` in the device bucket is
+true and `auto_away_learning` is `ready`.
 
 **Phone away.** When the family's phones are set up (see below), the house is
 a button. Click it to let the phones send the Nest away and back; it turns
@@ -168,7 +174,10 @@ the schedule's next step is undone, at most every 15 minutes. A target set by
 hand (on the thermostat, or with the card's buttons) ends the away: someone
 is home without a phone. Only a change in who is home acts, so the phones
 don't fight that person. Switching phone away off while away goes back to
-the program. When who is home isn't known (the presence service not
+the program. While Nest's own Auto-Away is on, the thermostat manages home
+and away itself: the house icon is no longer a button, phone away does
+nothing and who is home isn't read, and a phone away in progress when
+Auto-Away is switched on goes back to the program. When who is home isn't known (the presence service not
 running, unable to read the router, or its reply over 25 minutes old),
 nothing is decided. Each command is in the event log, marked
 "(phones)".
@@ -206,7 +215,9 @@ keys are in `~/.config/netatmo/credentials.json` (`client_id`,
 `client_secret`, `refresh_token`), shared with `~/Projects/netatmo/netatmo.py`.
 Both write the new access and refresh tokens back to that file. Without the
 file, or when the latest Netatmo reading is older than 30 minutes, the values
-come from Open-Meteo's weather model for the house. Open-Meteo always supplies
+come from Open-Meteo's weather model for the house's location, read from
+`~/.config/heaterbar/location.json` (`{"place", "latitude", "longitude"}`, kept
+out of the repo). Open-Meteo always supplies
 the weather symbol. The help on the label says which source is in use.
 
 The Bathroom card also shows the bedroom, the other room upstairs, from the

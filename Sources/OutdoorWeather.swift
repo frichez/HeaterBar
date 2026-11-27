@@ -7,9 +7,19 @@ import Foundation
 struct OutdoorWeather: Equatable {
     enum Source: Equatable { case netatmo(measuredAt: Date), openMeteo }
 
-    static let place = "the house"
-    private static let latitude = 0.0
-    private static let longitude = 0.0
+    /// Where the house is, for Open-Meteo, kept out of the code (the repo
+    /// is public) in ~/.config/heaterbar/location.json as
+    /// {"place": "Town", "latitude": 50.1, "longitude": 4.1}. Without it
+    /// there's no Open-Meteo fallback, only the Netatmo station.
+    private static let location: (place: String, latitude: Double, longitude: Double)? = {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/heaterbar/location.json")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let latitude = (object["latitude"] as? NSNumber)?.doubleValue,
+              let longitude = (object["longitude"] as? NSNumber)?.doubleValue else { return nil }
+        return (object["place"] as? String ?? "the house", latitude, longitude)
+    }()
+    static var place: String { location?.place ?? "the house" }
 
     var temperature: Double
     var humidity: Double?
@@ -35,10 +45,11 @@ struct OutdoorWeather: Equatable {
     }
 
     private static func fetchOpenMeteo() async -> OutdoorWeather? {
+        guard let location else { return nil }
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
         components.queryItems = [
-            URLQueryItem(name: "latitude", value: String(latitude)),
-            URLQueryItem(name: "longitude", value: String(longitude)),
+            URLQueryItem(name: "latitude", value: String(location.latitude)),
+            URLQueryItem(name: "longitude", value: String(location.longitude)),
             URLQueryItem(name: "current", value: "temperature_2m,relative_humidity_2m,weather_code,is_day"),
         ]
         guard let url = components.url,

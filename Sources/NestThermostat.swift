@@ -23,6 +23,9 @@ final class NestThermostat: ObservableObject {
         /// Away by Nest's Auto-Away, when its motion sensor saw no one for a
         /// while: the only away the thermostat acts on here (see parse).
         var isAway: Bool
+        /// The motion sensor's own state, whether or not Auto-Away is on:
+        /// true when it has seen no one for a while, nil when not reported.
+        var sensorSeesNoOne: Bool?
         /// When the thermostat itself last reported: it sleeps between its
         /// check-ins, so a change can take a few minutes to reach it.
         var reportedAt: Date?
@@ -127,6 +130,8 @@ final class NestThermostat: ObservableObject {
     }
 
     @Published private(set) var status: Status?
+    /// When the motion sensor's state last changed, if seen since launch.
+    @Published private(set) var sensorChangedAt: Date?
     @Published private(set) var problem: String?
     /// The Netatmo station's living-room reading (its CO₂), set by the store.
     @Published var indoor: NetatmoStation.Indoor?
@@ -276,15 +281,19 @@ final class NestThermostat: ObservableObject {
         }
     }
 
+    /// Phone away only acts while Nest's own Auto-Away is off: with it on,
+    /// the thermostat goes away and back by itself.
+    var phoneAwayActive: Bool { followsPhones && status?.autoAwayEnabled != true }
+
     func checkPhones() {
-        guard followsPhones, !checkingPhones else { return }
+        guard phoneAwayActive, !checkingPhones else { return }
         checkingPhones = true
         Task {
             defer { checkingPhones = false }
             // No reading (the presence service not running, unable to read
             // the router, or stale): nothing is decided, the Nest stays as it is.
-            guard let reading = await FamilyPhones.read(), followsPhones else {
-                guard followsPhones else { return }
+            guard let reading = await FamilyPhones.read(), phoneAwayActive else {
+                guard phoneAwayActive else { return }
                 phoneFailures += 1
                 if phoneFailures == 1 || phoneFailures.isMultiple(of: 60) {
                     StatusLog().recordEvent("presence read failed (\(FamilyPhones.lastError ?? "no reply")), try \(phoneFailures)",
@@ -398,10 +407,19 @@ final class NestThermostat: ObservableObject {
                 if previous.isHeating != next.isHeating {
                     StatusLog().recordEvent(next.isHeating ? "boiler heating" : "boiler stopped", heater: Self.name)
                 }
+                if let seesNoOne = next.sensorSeesNoOne, previous.sensorSeesNoOne != nil,
+                   previous.sensorSeesNoOne != seesNoOne {
+                    sensorChangedAt = Date()
+                    StatusLog().recordEvent(seesNoOne ? "nest sensor: no one seen" : "nest sensor: someone seen", heater: Self.name)
+                }
             }
             status = next
             problem = nil
             lastFetched = Date()
+            if next.autoAwayEnabled {
+                if isPhoneAway { comeHome(log: "home: Nest's Auto-Away switched on, it manages away itself, target %.1f (program)") }
+                phones = nil
+            }
             holdPhoneAway(next)
             // Eco ends at the program's next step, or when someone sets
             // another target (on the thermostat, say).
@@ -545,7 +563,14 @@ final class NestThermostat: ObservableObject {
         // 2026-11-26, its screen kept 20° and no away, and the device flag
         // stayed set on the server after the app showed home again. The
         // thermostat has no away of its own on its menu either.
-        let autoAway = ((shared["auto_away"] as? NSNumber)?.intValue ?? 0) > 0
+        //
+        // The sensor's flag is set even while Auto-Away is switched off, and
+        // the thermostat then does nothing with it (2026-11-27: auto_away 1,
+        // target 20, eco "schedule"), so it only counts while Auto-Away is on.
+        // Auto-Away only acts once Nest trusts its sensor ("ready").
+        let autoAwayEnabled = device?["auto_away_enable"] as? Bool == true
+            && (shared["auto_away_learning"] as? String).map { $0 == "ready" } ?? true
+        let autoAway = autoAwayEnabled && ((shared["auto_away"] as? NSNumber)?.intValue ?? 0) > 0
         return Status(room: room,
                       humidity: (device?["current_humidity"] as? NSNumber)?.doubleValue,
                       target: (target * 2).rounded() / 2,
@@ -553,6 +578,7 @@ final class NestThermostat: ObservableObject {
                       isHeating: shared["hvac_heater_state"] as? Bool == true,
                       isEco: eco.map { $0 != "schedule" } ?? false,
                       isAway: autoAway,
+                      sensorSeesNoOne: (shared["auto_away"] as? NSNumber).map { $0.intValue > 0 },
                       reportedAt: stamp.map { Date(timeIntervalSince1970: $0.doubleValue) },
                       schedule: schedule,
                       reachesTargetAt: (device?["time_to_target"] as? NSNumber).flatMap { value in
@@ -567,9 +593,7 @@ final class NestThermostat: ObservableObject {
                           let rssi = value.intValue
                           return rssi > 0 ? -rssi : rssi
                       },
-                      // Auto-Away only acts once Nest trusts its sensor ("ready").
-                      autoAwayEnabled: device?["auto_away_enable"] as? Bool == true
-                          && (shared["auto_away_learning"] as? String).map { $0 == "ready" } ?? true)
+                      autoAwayEnabled: autoAwayEnabled)
     }
 }
 
@@ -624,6 +648,7 @@ struct NestCard: View {
                     HStack(spacing: 5) {
                         Text(NestThermostat.name).font(.system(.body, weight: .semibold))
                         signalIcon
+                        sensorIcon
                         awayIcon
                     }
                     HStack(spacing: 4) {
@@ -908,6 +933,29 @@ struct NestCard: View {
         return ("Target", "This target holds until \(when), when the schedule sets \(Self.degrees(next.temp)). " + hint)
     }
 
+    /// What the Nest's motion sensor says right now, whether or not
+    /// Auto-Away is on (it then acts on nothing): someone seen, or no one
+    /// seen for a while.
+    @ViewBuilder private var sensorIcon: some View {
+        if let status, nest.problem == nil, let seesNoOne = status.sensorSeesNoOne {
+            Image(systemName: seesNoOne ? "person.slash" : "figure.stand")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.secondary)
+                .frame(width: 12)
+                .help(sensorHelp(seesNoOne: seesNoOne, autoAwayOn: status.autoAwayEnabled))
+        }
+    }
+
+    private func sensorHelp(seesNoOne: Bool, autoAwayOn: Bool) -> String {
+        var since = ""
+        if let changed = nest.sensorChangedAt {
+            since = " since " + changed.formatted(date: .omitted, time: .shortened)
+        }
+        let state = seesNoOne ? "Nest's motion sensor has seen no one for a while"
+                              : "Nest's motion sensor has seen someone recently"
+        return state + since + "." + (autoAwayOn ? " Auto-Away is on, so no one seen sends the Nest away." : "")
+    }
+
     /// Home or away. With the family's phones set up, the icon is a button
     /// that lets the phones send the Nest away and back; its help says who
     /// is home.
@@ -916,8 +964,10 @@ struct NestCard: View {
             let away = status.isAway || nest.isPhoneAway
             let icon = Image(systemName: away ? "figure.walk.departure" : "house.fill")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(away ? Color.orange : nest.followsPhones ? Color.accentColor : Color.secondary)
-            if FamilyPhones.isConfigured {
+                .foregroundStyle(away ? Color.orange : nest.phoneAwayActive ? Color.accentColor : Color.secondary)
+            // With Auto-Away on, the thermostat manages home and away itself,
+            // so there's no phone away to switch.
+            if FamilyPhones.isConfigured, !status.autoAwayEnabled {
                 Button { nest.setFollowsPhones(!nest.followsPhones) } label: {
                     icon.frame(width: 16, height: 16).contentShape(Rectangle())
                 }
@@ -931,6 +981,12 @@ struct NestCard: View {
 
     private func awayHelp(_ status: NestThermostat.Status) -> String {
         var lines: [String] = []
+        if status.autoAwayEnabled {
+            lines.append(status.isAway ? "Away: Nest's Auto-Away saw no one for a while, so it holds the eco temperature."
+                                       : "Home: Nest follows its program.")
+            lines.append("Nest's Auto-Away is on: the thermostat goes away by itself when its motion sensor sees no one for a while, and back when it sees someone.")
+            return lines.joined(separator: "\n")
+        }
         if let phones = nest.phones {
             lines.append(phones.home.isEmpty ? "Nobody at home." : "At home: " + phones.home.joined(separator: ", ") + ".")
             if !phones.home.isEmpty, !phones.away.isEmpty {
@@ -950,16 +1006,12 @@ struct NestCard: View {
         }
         let eco = Self.degrees(status.ecoTemperature)
         lines.append(nest.isPhoneAway ? "Away: no family phone is on the Wi-Fi, so the Nest holds \(eco) until one is back."
-                     : status.isAway ? "Away: Nest's Auto-Away saw no one for a while, so it holds the eco temperature." 
-                     : "Home: Nest follows its program.")
+                                      : "Home: Nest follows its program.")
         if FamilyPhones.isConfigured {
             lines.append(nest.followsPhones
                 ? "Phone away is on: as soon as no family phone is on the Wi-Fi, the Nest goes to \(eco), and back to its program as soon as one is back. Click to switch it off."
                 : "Phone away is off. Click to switch it on: as soon as no family phone is on the Wi-Fi, the Nest goes to \(eco), and back to its program as soon as one is back.")
         }
-        lines.append(status.autoAwayEnabled
-            ? "Nest's own Auto-Away is on too: it goes away by itself when its motion sensor sees no one for a while."
-            : "Nest's own Auto-Away is off.")
         return lines.joined(separator: "\n")
     }
 
