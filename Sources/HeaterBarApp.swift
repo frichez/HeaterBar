@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.isPoweringOff = true }
         }
         store.onIndoor = { [weak nest] indoor in nest?.indoor = indoor }
+        let voice = HeaterVoice(store: store, nest: nest)  // via AlexaBridge, if it runs
+        AlexaLink.onCommand { voice.answer($0) }
         openAtLoginOnce()
     }
 

@@ -228,3 +228,10 @@ The Bathroom card also shows the bedroom, the other room upstairs, from the
 station's extra indoor module (named "Chambre"): "Bedroom 20.5° · 51 % ·
 1497 ppm", with the CO₂ in the same colours as the Living room's. Netatmo's
 readings are not archived here, since its API keeps their history.
+
+## Alexa (optional)
+
+When AlexaBridge (`~/Projects/AlexaBridge`) runs, "Alexa, température (bureau…)" and "Alexa, chauffage" read the
+temperatures and the heaters' state. "Alexa, chauffage bureau allumé / éteint / à 20 degrés" is repeated back
+and only done after "Alexa, chauffage oui" within a minute (Philips heaters only, not the Nest; see
+`Sources/Voice.swift`, `Sources/AlexaLink.swift`). Without AlexaBridge, nothing changes.
