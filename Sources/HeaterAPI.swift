@@ -7,7 +7,7 @@ import Foundation
 ///   do  HeaterBar set_target   {"heater": "Office", "target": 20}    (5–37 °C)
 ///   The Nest is the heater "Living room" (or "nest"): set_power / set_target too (9–32 °C, halves allowed).
 ///
-/// Actions switch real devices: a caller that acts for a person (a voice command) confirms with them first.
+/// Actions switch real devices at once; whether to confirm with a person first is the caller's choice.
 @MainActor
 final class HeaterAPI {
     private let store: HeaterStore
