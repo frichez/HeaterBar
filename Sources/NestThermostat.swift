@@ -492,7 +492,19 @@ final class NestThermostat: ObservableObject {
             "eco": status.isEco || status.isAway ? "1" : "0",
             "on": status.isOn ? "1" : "0",
             "room_humidity": status.humidity.map { String(format: "%.0f", $0) } ?? "",
+            // The motion sensor, Auto-Away on or off: 1 someone seen
+            // recently, 0 no one seen for a while.
+            "nest_sensor": status.sensorSeesNoOne.map { $0 ? "0" : "1" } ?? "",
+            // The phones, the same way: 1 someone home, 0 nobody; empty when
+            // not read (phone away off) or the reading is stale. To compare
+            // the two ways of telling whether anyone is home.
+            "phones_home": phonesHomeField(now: now),
         ])
+    }
+
+    private func phonesHomeField(now: Date) -> String {
+        guard let phones, now.timeIntervalSince(phones.checkedAt) < 25 * 60 else { return "" }
+        return phones.nobodyHome ? "0" : "1"
     }
 
     private func command(_ path: String, _ body: [String: Any], log: String, by who: String = "you") async {
@@ -646,7 +658,11 @@ struct NestCard: View {
                     .help("Nest thermostat (No Longer Evil): it drives the boiler, so it heats the whole house")
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
+                        // On one line: there's room beside the icons, but the
+                        // row would otherwise wrap "Living room" first.
                         Text(NestThermostat.name).font(.system(.body, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                         signalIcon
                         sensorIcon
                         awayIcon

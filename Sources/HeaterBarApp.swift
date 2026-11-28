@@ -110,7 +110,6 @@ struct HeaterPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Home climate").font(.headline)
                 Spacer()
                 if let outdoor = store.outdoor {
                     Label(String(format: "%.1f°", outdoor.temperature)

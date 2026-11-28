@@ -202,7 +202,11 @@ above. It is not archived: Netatmo keeps its history.
 The card only appears when an API key (read and write, `nle_…`) is saved in
 `~/.config/nle/api_key`, never in this repository. The thermostat's minutes go
 in the same archive as the heaters', as `Living room`, with its humidity in
-`room_humidity`; the boiler starting and stopping is logged as an event. It
+`room_humidity`, the motion sensor in `nest_sensor` (1 someone seen recently,
+0 no one seen for a while, Auto-Away on or off) and the phones in
+`phones_home` (1 someone home, 0 nobody, empty when not read), so the two
+ways of telling whether anyone is home can be compared later; the boiler starting and
+stopping is logged as an event. It
 drives the boiler, so its heating periods show when the radiators warm the
 rest of the house too.
 

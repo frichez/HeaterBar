@@ -127,7 +127,8 @@ struct HeaterHistory {
 /// little to learn from over a winter.
 enum MinuteArchive {
     static let columns = ["time", "heater", "room", "target", "heating", "eco", "energy_wh", "outdoor",
-                          "desk", "desk_humidity", "on", "present", "vent", "outdoor_humidity", "room_humidity"]
+                          "desk", "desk_humidity", "on", "present", "vent", "outdoor_humidity", "room_humidity",
+                          "nest_sensor", "phones_home"]
 
     private static let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Projects/HeaterBar/logs/minutes")
