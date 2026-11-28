@@ -24,7 +24,11 @@ enum NetatmoStation {
     struct Indoor: Equatable {
         var co2: Int?
         var noise: Int?
+        /// In 0.1° steps, finer than the Nest's: what tells a fire is lit.
+        var temperature: Double?
         var measuredAt: Date
+        /// The station's id, to ask for its history.
+        var stationID: String?
     }
 
     /// An extra indoor module (NAModule4): the bedroom's, named "Chambre".
@@ -70,7 +74,8 @@ enum NetatmoStation {
         let main = station["dashboard_data"] as? [String: Any]
         if let at = time(main) {
             reading.indoor = Indoor(co2: number(main, "CO2").map { Int($0) }, noise: number(main, "Noise").map { Int($0) },
-                                    measuredAt: at)
+                                    temperature: number(main, "Temperature"), measuredAt: at,
+                                    stationID: station["_id"] as? String)
         }
         let modules = station["modules"] as? [[String: Any]] ?? []
         // NAModule1 is the outdoor module.
@@ -91,6 +96,30 @@ enum NetatmoStation {
                                    co2: number(dashboard, "CO2").map { Int($0) }, measuredAt: at)
         }
         return reading
+    }
+
+    /// The living room's temperature over the last `hours`, every 5 minutes
+    /// (the main module's own measurements), oldest first; empty on failure.
+    static func livingRoomTemperatures(stationID: String, hours: Double) async -> [(at: Date, temp: Double)] {
+        guard let token = await accessToken() else { return [] }
+        var components = URLComponents(string: api + "/api/getmeasure")!
+        components.queryItems = [
+            .init(name: "device_id", value: stationID), .init(name: "scale", value: "5min"),
+            .init(name: "type", value: "temperature"), .init(name: "optimize", value: "false"),
+            .init(name: "date_begin", value: String(Int(Date().timeIntervalSince1970 - hours * 3600))),
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 20
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let body = object["body"] as? [String: Any] else { return [] }
+        return body.compactMap { key, value in
+            guard let time = Double(key), let temp = ((value as? [Any])?.first as? NSNumber)?.doubleValue else { return nil }
+            return (Date(timeIntervalSince1970: time), temp)
+        }
+        .sorted { $0.at < $1.at }
     }
 
     private static func readKeys() -> [String: Any]? {

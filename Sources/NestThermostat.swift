@@ -134,7 +134,15 @@ final class NestThermostat: ObservableObject {
     @Published private(set) var sensorChangedAt: Date?
     @Published private(set) var problem: String?
     /// The Netatmo station's living-room reading (its CO₂), set by the store.
-    @Published var indoor: NetatmoStation.Indoor?
+    @Published var indoor: NetatmoStation.Indoor? { didSet { noteIndoor() } }
+    /// Since when a wood fire seems lit in the living room, see `noteIndoor`.
+    @Published private(set) var fireSince = UserDefaults.standard.object(forKey: NestThermostat.fireSinceKey) as? Date
+    /// The living room's warmest since the fire was lit.
+    private var firePeak = UserDefaults.standard.double(forKey: NestThermostat.firePeakKey)
+    private static let fireSinceKey = "nestFireSince", firePeakKey = "nestFirePeak"
+    /// The Netatmo living-room temperatures of the last 3 hours, oldest first.
+    private var livingRoomTemps: [(at: Date, temp: Double)] = []
+    private var livingRoomSeeded = false
     /// The living room's CO₂ in ppm, while the station's reading is recent.
     var co2: Int? {
         guard let indoor, Date().timeIntervalSince(indoor.measuredAt) < NetatmoStation.maxAge else { return nil }
@@ -434,6 +442,9 @@ final class NestThermostat: ObservableObject {
             if let previous = status {
                 if previous.isHeating != next.isHeating {
                     StatusLog().recordEvent(next.isHeating ? "boiler heating" : "boiler stopped", heater: Self.name)
+                    if next.isHeating, fireSince != nil {
+                        setFire(nil, log: "fire out: the boiler heats again, the room fell to the target")
+                    }
                 }
                 if let seesNoOne = next.sensorSeesNoOne, previous.sensorSeesNoOne != nil,
                    previous.sensorSeesNoOne != seesNoOne {
@@ -455,6 +466,9 @@ final class NestThermostat: ObservableObject {
                 setEcoUntil(nil)
             }
             recordMinute()
+            // The fire needs the boiler state, which the first Netatmo reading
+            // after a launch can come before.
+            noteIndoor()
             if failures > 0 {
                 StatusLog().recordEvent("nest reachable again after \(failures) failed reads", heater: Self.name)
             }
@@ -527,7 +541,69 @@ final class NestThermostat: ObservableObject {
             // not read (phone away off) or the reading is stale. To compare
             // the two ways of telling whether anyone is home.
             "phones_home": phonesHomeField(now: now),
+            "fire": fireSince == nil ? "0" : "1",
         ])
+    }
+
+    // MARK: - Fire
+
+    /// The wood fire in the living room, told from the Netatmo main module's
+    /// temperature: in 0.1° steps, where the Nest's come in about 0.5° steps
+    /// and lag (2026-11-28: Netatmo +0.6° in 30 minutes, the Nest flat).
+    ///
+    /// Lit: the room up 0.5° in about 30 minutes, with the boiler off for the
+    /// hour before. Over 3 days with the boiler off for 30 minutes and more,
+    /// the room never rose more than 0.3° in 30 minutes without a fire.
+    /// Out: the room 0.5° below its warmest since then (the fire burned
+    /// down), or the boiler heating again (the room fell to the target).
+    private func noteIndoor() {
+        guard let indoor, let temp = indoor.temperature else { return }
+        if !livingRoomSeeded, let station = indoor.stationID {
+            // The history first, so a relaunch need not wait 30 minutes.
+            livingRoomSeeded = true
+            Task {
+                let past = await NetatmoStation.livingRoomTemperatures(stationID: station, hours: 3)
+                let newest = livingRoomTemps.first?.at ?? .distantFuture
+                livingRoomTemps.insert(contentsOf: past.filter { $0.at < newest }, at: 0)
+                noteIndoor()
+            }
+        }
+        let now = indoor.measuredAt
+        if livingRoomTemps.last.map({ $0.at < now }) ?? true {
+            livingRoomTemps.append((now, temp))
+        }
+        livingRoomTemps.removeAll { now.timeIntervalSince($0.at) > 3 * 3600 }
+        if fireSince != nil {
+            if temp <= firePeak - 0.5 {
+                setFire(nil, log: String(format: "fire out: living room %.1f°, 0.5° below its %.1f° (Netatmo)", temp, firePeak))
+            } else if temp > firePeak {
+                firePeak = temp
+                UserDefaults.standard.set(firePeak, forKey: Self.firePeakKey)
+            }
+            return
+        }
+        let before = livingRoomTemps
+            .filter { (25 * 60...45 * 60).contains(now.timeIntervalSince($0.at)) }
+            .min { abs(now.timeIntervalSince($0.at) - 1800) < abs(now.timeIntervalSince($1.at) - 1800) }
+        guard let before, temp - before.temp >= 0.5 - 0.001, boilerOff(for: 3600, before: now) else { return }
+        firePeak = temp
+        setFire(now, log: String(format: "fire lit: living room up %.1f° to %.1f° in %ld min with the boiler off (Netatmo)",
+                                 temp - before.temp, temp, Int(now.timeIntervalSince(before.at) / 60)))
+    }
+
+    /// Whether the boiler has not heated for `span` before `date`, as far as
+    /// the minutes recorded tell.
+    private func boilerOff(for span: TimeInterval, before date: Date) -> Bool {
+        guard status?.isHeating == false else { return false }
+        let recent = (history.samples[Self.historyID] ?? []).filter { $0.time > date - span && $0.time <= date }
+        return recent.count >= 4 && !recent.contains { $0.isHeating }
+    }
+
+    private func setFire(_ since: Date?, log: String) {
+        fireSince = since
+        UserDefaults.standard.set(since, forKey: Self.fireSinceKey)
+        UserDefaults.standard.set(firePeak, forKey: Self.firePeakKey)
+        StatusLog().recordEvent(log, heater: Self.name)
     }
 
     private func phonesHomeField(now: Date) -> String {
@@ -714,6 +790,7 @@ struct NestCard: View {
                             .fixedSize()
                         signalIcon
                         sensorIcon
+                        fireIcon
                         awayIcon
                     }
                     HStack(spacing: 4) {
@@ -1019,6 +1096,19 @@ struct NestCard: View {
         let state = seesNoOne ? "Nest's motion sensor has seen no one for a while"
                               : "Nest's motion sensor has seen someone recently"
         return state + since + "." + (autoAwayOn ? " Auto-Away is on, so no one seen sends the Nest away." : "")
+    }
+
+    /// A wood fire in the fireplace, while one seems lit.
+    @ViewBuilder private var fireIcon: some View {
+        if let since = nest.fireSince {
+            Image(systemName: "flame.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.orange)
+                .frame(width: 12)
+                .help("Fire in the fireplace since \(since.formatted(date: .omitted, time: .shortened)): "
+                      + "the living room warmed 0.5° in 30 minutes with the boiler off (Netatmo). "
+                      + "It counts as out once the room is 0.5° below its warmest since, or the boiler heats again.")
+        }
     }
 
     /// Home or away. With the family's phones set up, the icon is a button
