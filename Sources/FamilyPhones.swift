@@ -1,8 +1,8 @@
 import Foundation
 
-/// Who is home, from the family's iPhones on the Wi-Fi, as the local presence
-/// service at http://127.0.0.1:8787/presence tells it (PresenceBar, which
-/// reads the TP-Link Archer router). HeaterBar no longer signs in to the
+/// Who is home, from the family's iPhones on the Wi-Fi, as PresenceBar tells
+/// it through AppLink ("get PresenceBar", AppLink.swift; PresenceBar reads the
+/// TP-Link Archer router). HeaterBar no longer signs in to the
 /// router itself: the router allows one admin session at a time, so two apps
 /// reading it shut each other out.
 ///
@@ -27,7 +27,6 @@ enum FamilyPhones {
         var nobodyHome: Bool { home.isEmpty }
     }
 
-    private static let url = URL(string: "http://127.0.0.1:8787/presence")!
     /// A reply the service hasn't refreshed for this long is not trusted
     /// (its router reads stuck).
     private static let maxAge: TimeInterval = 25 * 60
@@ -38,21 +37,12 @@ enum FamilyPhones {
     /// Nil when the service doesn't answer, can't read the router, or its
     /// reply is stale: then nothing should be decided from it.
     static func read(now: Date = Date()) async -> Reading? {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        let data: Data
-        do {
-            let (body, response) = try await URLSession.shared.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200 else { lastError = "http \(code)"; return nil }
-            data = body
-        } catch {
-            lastError = (error as? URLError).map { $0.code == .cannotConnectToHost ? "service not running" : "network error \($0.code.rawValue)" }
-                ?? "\(error)"
+        let response = await AppLink.get("PresenceBar", timeout: 10)
+        guard let object = response.body else {
+            lastError = response.error == "not running" ? "service not running" : "PresenceBar: \(response.error ?? "?")"
             return nil
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let checked = (object["checked_at"] as? NSNumber)?.doubleValue,
+        guard let checked = (object["checked_at"] as? NSNumber)?.doubleValue,
               let people = object["people"] as? [[String: Any]] else {
             lastError = "unreadable reply"
             return nil

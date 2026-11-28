@@ -421,8 +421,8 @@ final class HeaterStore: ObservableObject {
         setTarget(next, for: id)
     }
 
-    func setTarget(_ target: Int, for id: String, reason: String = "you") {
-        send(["D0310E": target], to: id, reason: reason, target: target)
+    func setTarget(_ target: Int, for id: String, reason: String = "you", completion: ((Bool) -> Void)? = nil) {
+        send(["D0310E": target], to: id, reason: reason, target: target, completion: completion)
     }
 
     static let offModeCode = -16

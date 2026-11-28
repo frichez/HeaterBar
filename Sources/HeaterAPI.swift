@@ -1,0 +1,66 @@
+import Foundation
+
+/// HeaterBar's AppLink API (AppLink.swift), for the other apps on this Mac (AlexaBridge, …).
+///
+///   get HeaterBar              the heaters, the Nest, the bedroom and outdoor readings
+///   do  HeaterBar set_power    {"heater": "Office", "on": true}       (name or id; answers once the heater accepted)
+///   do  HeaterBar set_target   {"heater": "Office", "target": 20}    (5–37 °C)
+///
+/// Actions switch real devices: a caller that acts for a person (a voice command) confirms with them first.
+@MainActor
+final class HeaterAPI {
+    private let store: HeaterStore
+    private let nest: NestThermostat?
+
+    init(store: HeaterStore, nest: NestThermostat?) { self.store = store; self.nest = nest }
+
+    /// AppLink keeps the handlers, and with them this object, for the life of the app.
+    func start() {
+        AppLink.serve(get: { [self] _ in state() }, perform: { [self] action, args, reply in perform(action, args, reply) })
+    }
+
+    private func state() -> [String: Any] {
+        let heaters: [[String: Any]] = store.heaters.map { h in
+            ["id": h.id, "name": h.name, "model": h.model,
+             "on": h.isOn ?? NSNull(), "target": h.target ?? NSNull(),
+             "room_temperature": (store.desk(for: h)?.temperature ?? h.roomTemperature) ?? NSNull(),
+             "heating": h.isHeating, "mode": h.mode.map { "\($0)" } ?? NSNull(),
+             "stale": h.isStale, "problem": h.problem ?? NSNull()]
+        }
+        var j: [String: Any] = ["heaters": heaters,
+                                "target_range": [HeaterStore.targetRange.lowerBound, HeaterStore.targetRange.upperBound]]
+        if let s = nest?.status {
+            j["nest"] = ["name": NestThermostat.name, "room_temperature": s.room, "target": s.target, "on": s.isOn,
+                         "heating": s.isHeating, "eco": s.isEco, "away": s.isAway, "humidity": orNull(s.humidity)]
+        }
+        if let b = store.bedroom, let t = b.temperature {
+            j["bedroom"] = ["name": b.name, "temperature": t, "humidity": orNull(b.humidity)]
+        }
+        if let o = store.outdoor { j["outdoor"] = ["temperature": o.temperature, "humidity": orNull(o.humidity)] }
+        return j
+    }
+
+    private func orNull(_ v: Any?) -> Any { v ?? NSNull() }
+
+    private func perform(_ action: String, _ args: [String: Any], _ reply: @escaping @MainActor (AppLink.Response) -> Void) {
+        let key = args["heater"] as? String ?? ""
+        guard let heater = store.heaters.first(where: { $0.id == key || $0.name.lowercased() == key.lowercased() }) else {
+            return reply(.failed("no heater \"\(key)\": use one of " + store.heaters.map(\.name).joined(separator: ", ")))
+        }
+        let done: (Bool) -> Void = { [self] ok in
+            Task { @MainActor in reply(ok ? .ok(state()) : .failed("\(heater.name) did not accept the command")) }
+        }
+        switch action {
+        case "set_power":
+            guard let on = args["on"] as? Bool else { return reply(.failed("set_power needs \"on\": true or false")) }
+            store.setPower(on, for: heater.id, reason: "AppLink", completion: done)
+        case "set_target":
+            guard let t = args["target"] as? Int, HeaterStore.targetRange.contains(t) else {
+                return reply(.failed("set_target needs \"target\" between \(HeaterStore.targetRange.lowerBound) and \(HeaterStore.targetRange.upperBound)"))
+            }
+            store.setTarget(t, for: heater.id, reason: "AppLink", completion: done)
+        default:
+            reply(.failed("unknown action \(action): use set_power or set_target"))
+        }
+    }
+}

@@ -182,8 +182,8 @@ running, unable to read the router, or its reply over 25 minutes old),
 nothing is decided. Each command is in the event log, marked
 "(phones)".
 
-Who is home comes from the local presence service at
-`http://127.0.0.1:8787/presence` (PresenceBar, on this Mac), which reads the
+Who is home comes from PresenceBar on this Mac (`get PresenceBar` through
+AppLink, `Sources/AppLink.swift`), which reads the
 family's iPhones from the TP-Link Archer router's client list. HeaterBar
 reads it every minute while phone away is on (a local read costs nothing, so
 away follows the service's own 10-minute router check with almost no delay), and at once when it is
@@ -231,9 +231,17 @@ readings are not archived here, since its API keeps their history.
 
 When the menu bar icon is hidden (behind the notch on the laptop screen), open HeaterBar again from Spotlight or Finder while it runs: its panel then opens in a normal window.
 
-## Alexa (optional)
+## API (AppLink)
 
-When AlexaBridge (`~/Projects/AlexaBridge`) runs, "Alexa, température (bureau…)" and "Alexa, chauffage" read the
-temperatures and the heaters' state. "Alexa, chauffage bureau allumé / éteint / à 20 degrés" is repeated back
-and only done after "Alexa, chauffage oui" within a minute (Philips heaters only, not the Nest; see
-`Sources/Voice.swift`, `Sources/AlexaLink.swift`). Without AlexaBridge, nothing changes.
+Other apps on this Mac use HeaterBar through AppLink (`Sources/AppLink.swift`, `Sources/HeaterAPI.swift`):
+distributed notifications, no port and no server. The protocol is described in AlexaBridge's README
+(`~/Projects/AlexaBridge`).
+
+- `get HeaterBar`: each heater (id, name, model, on, target, room temperature, heating, mode, stale, problem),
+  the Nest, the bedroom and outdoor readings, and the target range.
+- `do HeaterBar set_power {"heater": "Office", "on": true}` and `set_target {"heater": "Office", "target": 20}`:
+  the answer comes once the heater accepted, or says it didn't. These switch real devices, so a caller acting
+  for a person confirms with them first.
+
+AlexaBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (repeated back and only done after
+"Alexa, chauffage oui"). All the voice handling is in AlexaBridge.
