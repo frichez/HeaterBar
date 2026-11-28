@@ -252,6 +252,28 @@ final class NestThermostat: ObservableObject {
         Task { await command("mode", ["mode": isOn ? "heat" : "off"], log: isOn ? "heat on" : "heat off") }
     }
 
+    /// For other apps (HeaterAPI, AppLink): an absolute target, sent at once, like the panel's buttons.
+    /// True once No Longer Evil accepted it.
+    func setTarget(_ target: Double, by who: String) async -> Bool {
+        guard status != nil else { return false }
+        endPhoneAway(because: "target set by \(who)")
+        let value = min(max(target, Self.targetRange.lowerBound), Self.targetRange.upperBound)
+        targetSend?.cancel()
+        status?.target = value
+        pendingTarget = (value, Date().addingTimeInterval(600))
+        return await command("temperature", ["value": value, "mode": "heat", "scale": "C"],
+                             log: String(format: "target %.1f", value), by: who)
+    }
+
+    /// For other apps (HeaterAPI, AppLink): heating on or off, like the panel's switch.
+    func setOn(_ isOn: Bool, by who: String) async -> Bool {
+        guard status != nil else { return false }
+        endPhoneAway(because: isOn ? "heating switched on by \(who)" : "heating switched off by \(who)")
+        status?.isOn = isOn
+        if !isOn { status?.isHeating = false }
+        return await command("mode", ["mode": isOn ? "heat" : "off"], log: isOn ? "heat on" : "heat off", by: who)
+    }
+
     // MARK: - Away by the family's phones
 
     /// Who is home, from the family's iPhones on the Wi-Fi.
@@ -513,11 +535,14 @@ final class NestThermostat: ObservableObject {
         return phones.nobodyHome ? "0" : "1"
     }
 
-    private func command(_ path: String, _ body: [String: Any], log: String, by who: String = "you") async {
-        guard let deviceID else { return }
+    /// Whether No Longer Evil accepted it (callers that don't need it ignore it).
+    @discardableResult
+    private func command(_ path: String, _ body: [String: Any], log: String, by who: String = "you") async -> Bool {
+        guard let deviceID else { return false }
+        var ok = false
         do {
             let reply = try await request("thermostat/\(deviceID)/\(path)", body: body)
-            let ok = reply["success"] as? Bool == true
+            ok = reply["success"] as? Bool == true
             StatusLog().recordEvent("nest \(log) (\(who)): \(ok ? "accepted" : "refused")", heater: Self.name)
             if !ok { problem = "Command refused" }
         } catch {
@@ -526,6 +551,7 @@ final class NestThermostat: ObservableObject {
         }
         try? await Task.sleep(for: .seconds(3))
         await load()
+        return ok
     }
 
     private func request(_ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {

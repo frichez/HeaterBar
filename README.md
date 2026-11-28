@@ -239,8 +239,10 @@ distributed notifications, no port and no server. The protocol is described in A
 
 - `get HeaterBar`: each heater (id, name, model, on, target, room temperature, heating, mode, stale, problem),
   the Nest, the bedroom and outdoor readings, and the target range.
-- `do HeaterBar set_power {"heater": "Office", "on": true}` and `set_target {"heater": "Office", "target": 20}`:
-  the answer comes once the heater accepted, or says it didn't. These switch real devices, so a caller acting
+- `do HeaterBar set_power {"heater": "Office", "on": true}` switches heating on or off (the target is kept), and
+  `set_target {"heater": "Office", "target": 20}` sets the temperature to reach (5–37°). The Nest is the heater
+  `"Living room"`: `set_power` is heat or off, and `set_target` is 9–32° (halves allowed, heat mode as the panel
+  does). The answer comes once the heater or No Longer Evil accepted, or says it didn't. These switch real devices, so a caller acting
   for a person confirms with them first.
 
 AlexaBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (repeated back and only done after
