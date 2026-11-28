@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// HeaterBar's AppLink API (AppLink.swift), for the other apps on this Mac (AlexaBridge, …).
@@ -7,17 +8,30 @@ import Foundation
 ///   do  HeaterBar set_target   {"heater": "Office", "target": 20}    (5–37 °C)
 ///   The Nest is the heater "Living room" (or "nest"): set_power / set_target too (9–32 °C, halves allowed).
 ///
+///   event heating              {"heater": "Living room", "heating": true, "room_temperature", "target"}
+///                              when the Nest's boiler starts (true) or stops (false) heating
+///
 /// Actions switch real devices at once; whether to confirm with a person first is the caller's choice.
 @MainActor
 final class HeaterAPI {
     private let store: HeaterStore
     private let nest: NestThermostat?
+    private var nestWatch: AnyCancellable?
+    private var nestHeating: Bool?
 
     init(store: HeaterStore, nest: NestThermostat?) { self.store = store; self.nest = nest }
 
     /// AppLink keeps the handlers, and with them this object, for the life of the app.
     func start() {
         AppLink.serve(get: { [self] _ in state() }, perform: { [self] action, args, reply in perform(action, args, reply) })
+        // The Nest's boiler starting or stopping, from its status (read once a minute). Not at launch: only changes.
+        nestWatch = nest?.$status.sink { [weak self] status in
+            guard let self, let s = status else { return }
+            defer { nestHeating = s.isHeating }
+            guard let before = nestHeating, before != s.isHeating else { return }
+            AppLink.send(event: "heating", ["heater": NestThermostat.name, "heating": s.isHeating,
+                                            "room_temperature": s.room, "target": s.target])
+        }
     }
 
     private func state() -> [String: Any] {

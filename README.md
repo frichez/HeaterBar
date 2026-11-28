@@ -245,5 +245,8 @@ distributed notifications, no port and no server. The protocol is described in A
   does). The answer comes once the heater or No Longer Evil accepted, or says it didn't. These switch real devices at
   once; whether to confirm with a person first is the caller's choice.
 
+- event `heating` `{"heater": "Living room", "heating", "room_temperature", "target"}` when the Nest's boiler
+  starts or stops heating (from its status, read once a minute; nothing at launch).
+
 AlexaBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (done at once, no confirmation).
 All the voice handling is in AlexaBridge.
