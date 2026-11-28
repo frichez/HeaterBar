@@ -229,6 +229,8 @@ station's extra indoor module (named "Chambre"): "Bedroom 20.5° · 51 % ·
 1497 ppm", with the CO₂ in the same colours as the Living room's. Netatmo's
 readings are not archived here, since its API keeps their history.
 
+When the menu bar icon is hidden (behind the notch on the laptop screen), open HeaterBar again from Spotlight or Finder while it runs: its panel then opens in a normal window.
+
 ## Alexa (optional)
 
 When AlexaBridge (`~/Projects/AlexaBridge`) runs, "Alexa, température (bureau…)" and "Alexa, chauffage" read the

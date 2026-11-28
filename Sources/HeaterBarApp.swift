@@ -13,8 +13,17 @@ struct HeaterBarApp: App {
             MenuBarIcon(store: appDelegate.store)
         }
         .menuBarExtraStyle(.window)
+
+        // The same panel in a normal window, for when the menu bar icon is hidden (behind the notch on the
+        // laptop screen): opening HeaterBar again from Finder or Spotlight while it runs shows this window.
+        Window("HeaterBar", id: "panel") {
+            HeaterPanel(store: appDelegate.store, nest: appDelegate.nest)
+        }
+        .windowResizability(.contentSize)
     }
 }
+
+extension Notification.Name { static let showHeaterPanel = Notification.Name("HeaterBar.showPanel") }
 
 /// Owns the store, so quitting can wait for it: when the Mac shuts down, the
 /// heaters that are on are switched off first (each heater's choice, in its
@@ -54,6 +63,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opening the app again while it runs (Finder, Spotlight, `open`) asks for the panel window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        NotificationCenter.default.post(name: .showHeaterPanel, object: nil)
+        return false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let reason = leavingReason() else { return .terminateNow }
         store.switchOffForShutdown(reason: reason) { sender.reply(toApplicationShouldTerminate: true) }
@@ -74,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct MenuBarIcon: View {
     @ObservedObject var store: HeaterStore
+    @Environment(\.openWindow) private var openWindow
 
     /// Menu bar symbols are drawn as monochrome templates; these keep their
     /// colour so heating (orange) and humid desk air (blue) show at a glance.
@@ -93,12 +109,19 @@ struct MenuBarIcon: View {
     // Outlined when all are off, filled when one is on, orange when one
     // heats, otherwise blue while the desk air is humid.
     var body: some View {
-        if store.heatersHeating > 0 {
-            Image(nsImage: Self.heatingIcon)
-        } else if store.isDeskHumid {
-            Image(nsImage: Self.humidIcons[store.heatersOn > 0 ? 1 : 0])
-        } else {
-            Image(systemName: store.heatersOn > 0 ? "heater.vertical.fill" : "heater.vertical")
+        Group {
+            if store.heatersHeating > 0 {
+                Image(nsImage: Self.heatingIcon)
+            } else if store.isDeskHumid {
+                Image(nsImage: Self.humidIcons[store.heatersOn > 0 ? 1 : 0])
+            } else {
+                Image(systemName: store.heatersOn > 0 ? "heater.vertical.fill" : "heater.vertical")
+            }
+        }
+        // the icon is always alive, so it is the view that opens the panel window on request
+        .onReceive(NotificationCenter.default.publisher(for: .showHeaterPanel)) { _ in
+            openWindow(id: "panel")
+            NSApp.activate()
         }
     }
 }

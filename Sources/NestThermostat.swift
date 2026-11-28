@@ -153,6 +153,8 @@ final class NestThermostat: ObservableObject {
     /// A setpoint just sent, shown until the thermostat reports it back.
     private var pendingTarget: (value: Double, until: Date)?
     private var targetSend: Task<Void, Never>?
+    /// The shared bucket's fields as last reported, see `parse`.
+    private var sharedSeen: [String: Any] = [:]
 
     /// Nil when no API key is saved on this Mac.
     init?() {
@@ -395,7 +397,11 @@ final class NestThermostat: ObservableObject {
                 guard deviceID != nil else { problem = "No thermostat on this account"; return }
             }
             let object = try await request("thermostat/\(deviceID!)/status")
-            guard var next = Self.parse(object) else { problem = "Unexpected reply"; return }
+            guard var next = Self.parse(object, seen: &sharedSeen) else {
+                if problem != "Unexpected reply" { StatusLog().recordEvent("nest reply not usable (no room temperature or target)", heater: Self.name) }
+                problem = "Unexpected reply"
+                return
+            }
             if let pending = pendingTarget {
                 if abs(next.target - pending.value) < 0.05 || Date() > pending.until {
                     pendingTarget = nil
@@ -541,14 +547,24 @@ final class NestThermostat: ObservableObject {
     /// The status reply holds the thermostat's buckets: `shared.<serial>`
     /// (temperatures, heating), `device.<serial>` (humidity, eco) and
     /// `structure.<id>` (away).
-    private static func parse(_ object: [String: Any]) -> Status? {
+    /// `seen` is the shared bucket as far as earlier replies told it.
+    /// No Longer Evil sometimes rebuilds that bucket from the thermostat's
+    /// last partial update, which only carries what changed (2026-11-27
+    /// 22:32: only the two temperatures; 2026-11-28 09:40: no target), and
+    /// the thermostat resends the rest only as it changes. So each field
+    /// missing from a reply keeps its last value, as the No Longer Evil app
+    /// does.
+    private static func parse(_ object: [String: Any], seen: inout [String: Any]) -> Status? {
         guard let state = object["state"] as? [String: Any] else { return nil }
         func bucket(_ prefix: String) -> [String: Any]? {
             state.first { $0.key.hasPrefix(prefix + ".") }.flatMap { ($0.value as? [String: Any])?["value"] as? [String: Any] }
         }
-        guard let shared = bucket("shared"),
-              let room = (shared["current_temperature"] as? NSNumber)?.doubleValue,
-              let target = (shared["target_temperature"] as? NSNumber)?.doubleValue else { return nil }
+        guard let fresh = bucket("shared") else { return nil }
+        seen.merge(fresh) { _, new in new }
+        let shared = seen
+        guard let room = (shared["current_temperature"] as? NSNumber)?.doubleValue else { return nil }
+        let reportedTarget = (shared["target_temperature"] as? NSNumber)?.doubleValue
+        let target = reportedTarget ?? 0
         let device = bucket("device")
         let eco = (device?["eco"] as? [String: Any])?["mode"] as? String
         // schedule.<serial>: days "0" (Monday) to "6", each a set of entries;
@@ -583,7 +599,7 @@ final class NestThermostat: ObservableObject {
         let autoAwayEnabled = device?["auto_away_enable"] as? Bool == true
             && (shared["auto_away_learning"] as? String).map { $0 == "ready" } ?? true
         let autoAway = autoAwayEnabled && ((shared["auto_away"] as? NSNumber)?.intValue ?? 0) > 0
-        return Status(room: room,
+        var status = Status(room: room,
                       humidity: (device?["current_humidity"] as? NSNumber)?.doubleValue,
                       target: (target * 2).rounded() / 2,
                       isOn: (shared["target_temperature_type"] as? String) != "off",
@@ -606,6 +622,13 @@ final class NestThermostat: ObservableObject {
                           return rssi > 0 ? -rssi : rssi
                       },
                       autoAwayEnabled: autoAwayEnabled)
+        if reportedTarget == nil {
+            // Not known since the server lost it: what the program asks for
+            // now, which is right unless someone set another target.
+            guard let program = status.programTemperature() else { return nil }
+            status.target = program
+        }
+        return status
     }
 }
 
