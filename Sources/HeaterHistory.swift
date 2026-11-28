@@ -28,6 +28,9 @@ struct TemperatureSample: Codable, Identifiable {
     var isVentOpen: Bool?
     /// Outdoor relative humidity (absent in older files).
     var outdoorHumidity: Double?
+    /// Whether a wood fire seemed lit in the fireplace (the Nest only;
+    /// absent elsewhere and in older files).
+    var isFire: Bool?
 
     var id: Date { time }
 }
@@ -60,7 +63,7 @@ struct HeaterHistory {
     /// opened a new minute, which is when the history is worth saving.
     mutating func record(room: Double, target: Double?, isHeating: Bool, isEco: Bool, energyWh: Double,
                          outdoor: Double?, desk: DeskReading? = nil, humidity: Double? = nil, isOn: Bool?, isPresent: Bool, isVentOpen: Bool? = nil, outdoorHumidity: Double? = nil,
-                         for id: String, at now: Date = Date()) -> Bool {
+                         isFire: Bool? = nil, for id: String, at now: Date = Date()) -> Bool {
         let minute = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / 60).rounded(.down) * 60)
         var list = samples[id] ?? []
         let opened: Bool
@@ -76,19 +79,29 @@ struct HeaterHistory {
                                                      isOn: isOn ?? last.isOn,
                                                      isPresent: last.isPresent == true || isPresent,
                                                      isVentOpen: isVentOpen ?? last.isVentOpen,
-                                                     outdoorHumidity: outdoorHumidity ?? last.outdoorHumidity)
+                                                     outdoorHumidity: outdoorHumidity ?? last.outdoorHumidity,
+                                                     isFire: last.isFire == true || isFire == true ? true : isFire ?? last.isFire)
             opened = false
         } else {
             list.append(TemperatureSample(time: minute, room: room, target: target, isHeating: isHeating,
                                           energyWh: energyWh, outdoor: outdoor, isEco: isEco,
                                           desk: desk?.temperature, deskHumidity: desk?.humidity ?? humidity,
                                           isOn: isOn, isPresent: isPresent, isVentOpen: isVentOpen,
-                                          outdoorHumidity: outdoorHumidity))
+                                          outdoorHumidity: outdoorHumidity, isFire: isFire))
             opened = true
         }
         list.removeAll { now.timeIntervalSince($0.time) > Self.retention }
         samples[id] = list
         return opened
+    }
+
+    /// Marks the minutes from `start` on as during a fire, where not yet told.
+    mutating func markFire(from start: Date, for id: String) {
+        guard var list = samples[id] else { return }
+        for index in list.indices where list[index].time >= start && list[index].isFire == nil {
+            list[index].isFire = true
+        }
+        samples[id] = list
     }
 
     /// Energy used since local midnight, in watt-hours.

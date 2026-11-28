@@ -114,6 +114,12 @@ struct TemperatureChart: View {
                     RoundedRectangle(cornerRadius: 2).fill(Color.green.opacity(0.3)).frame(width: 10, height: 8)
                 }
             }
+            if !fireSpans.isEmpty {
+                legendItem("Fire", help: durationHelp("Fire", minutes: visible.filter { $0.isFire == true }.count)
+                           + ": a wood fire in the fireplace, told from the room warming fast with the boiler off") {
+                    RoundedRectangle(cornerRadius: 2).fill(Color.red.opacity(0.3)).frame(width: 10, height: 8)
+                }
+            }
         }
     }
 
@@ -126,6 +132,10 @@ struct TemperatureChart: View {
             ForEach(heatingSpans, id: \.lowerBound) { span in
                 RectangleMark(xStart: .value("From", span.lowerBound), xEnd: .value("To", span.upperBound))
                     .foregroundStyle(Color.orange.opacity(0.15))
+            }
+            ForEach(fireSpans, id: \.lowerBound) { span in
+                RectangleMark(xStart: .value("From", span.lowerBound), xEnd: .value("To", span.upperBound))
+                    .foregroundStyle(Color.red.opacity(0.15))
             }
             if showsHumidity { humidityMarks } else { temperatureMarks }
         }
@@ -269,6 +279,9 @@ struct TemperatureChart: View {
             if sample.isEco == true {
                 Text("Eco").font(.caption2).foregroundStyle(.secondary)
             }
+            if sample.isFire == true {
+                Text("Fire").font(.caption2).foregroundStyle(.secondary)
+            }
             if sample.isVentOpen == true {
                 Text("Vent open").font(.caption2).foregroundStyle(.secondary)
             }
@@ -287,6 +300,7 @@ struct TemperatureChart: View {
 
     private var heatingSpans: [ClosedRange<Date>] { spans { $0.isHeating } }
     private var ecoSpans: [ClosedRange<Date>] { spans { $0.isEco == true } }
+    private var fireSpans: [ClosedRange<Date>] { spans { $0.isFire == true } }
     private var ventSpans: [ClosedRange<Date>] { spans { $0.isVentOpen == true } }
 
     /// Runs of consecutive matching minutes, each covering its whole last minute.
