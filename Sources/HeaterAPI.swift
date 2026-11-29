@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// HeaterBar's AppLink API (AppLink.swift), for the other apps on this Mac (AlexaBridge, …).
+/// HeaterBar's AppLink API (AppLink.swift), for the other apps on this Mac (CommandBridge, …).
 ///
 ///   get HeaterBar              the heaters, the Nest, the bedroom and outdoor readings
 ///   do  HeaterBar set_power    {"heater": "Office", "on": true}       (name or id; answers once the heater accepted)

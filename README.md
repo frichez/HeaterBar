@@ -234,8 +234,8 @@ When the menu bar icon is hidden (behind the notch on the laptop screen), open H
 ## API (AppLink)
 
 Other apps on this Mac use HeaterBar through AppLink (`Sources/AppLink.swift`, `Sources/HeaterAPI.swift`):
-distributed notifications, no port and no server. The protocol is described in AlexaBridge's README
-(`~/Projects/AlexaBridge`).
+distributed notifications, no port and no server. The protocol is described in CommandBridge's README
+(`~/Projects/CommandBridge`).
 
 - `get HeaterBar`: each heater (id, name, model, on, target, room temperature, heating, mode, stale, problem),
   the Nest, the bedroom and outdoor readings, and the target range.
@@ -248,5 +248,5 @@ distributed notifications, no port and no server. The protocol is described in A
 - event `heating` `{"heater": "Living room", "heating", "room_temperature", "target"}` when the Nest's boiler
   starts or stops heating (from its status, read once a minute; nothing at launch).
 
-AlexaBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (done at once, no confirmation).
-All the voice handling is in AlexaBridge.
+CommandBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (done at once, no confirmation).
+All the voice handling is in CommandBridge.
