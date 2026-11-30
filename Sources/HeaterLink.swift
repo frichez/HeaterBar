@@ -43,19 +43,14 @@ final class HeaterLink: @unchecked Sendable {
     /// When to ask a quiet heater again, and how long the wait after that is.
     private var nextAsk = Date.distantPast
     private var askInterval: TimeInterval = 5
-    /// The timer step last reported, for wiggling; see `wiggle()`. Nil while
-    /// a timer runs whose step is unknown, which rules wiggling out.
+    /// The timer step last reported, so a wiggle's detour differs from it;
+    /// see `wiggle()`. Nil while a timer runs whose step is unknown.
     private var lastTimerStep: Int?
-    /// Whether the heater was last known to be on.
-    private var lastPowerOn: Bool?
     private var lastWiggle = Date.distantPast
     private var wiggling: (key: String, temporary: Int, real: Int)?
     /// A wiggle's way back that failed, sent again after each sync until the
     /// heater takes it, so no timer is left set.
     private var pendingRestore: [String: Int]?
-    /// The timer step a heater gets whenever it is on without one (see
-    /// HeaterStore.autoOffStep), nil when it has no such setting.
-    private var autoOffStep: Int?
     /// Whether the heater's current state is still unknown, at launch.
     /// Cleared by its first status.
     private var needsReport = true
@@ -100,14 +95,9 @@ final class HeaterLink: @unchecked Sendable {
 
     /// The timer step remembered from the last session, until the heater
     /// reports: 0 when none ran, nil when one ran whose step is unknown.
-    func seed(timerStep: Int?, isOn: Bool?) {
-        queue.async {
-            if self.lastTimerStep == nil { self.lastTimerStep = timerStep }
-            if self.lastPowerOn == nil { self.lastPowerOn = isOn }
-        }
+    func seed(timerStep: Int?) {
+        queue.async { if self.lastTimerStep == nil { self.lastTimerStep = timerStep } }
     }
-
-    func setAutoOff(step: Int?) { queue.async { self.autoOffStep = step } }
 
     /// Sets values in the heater's desired state, e.g. `["D03102": 1]`.
     func send(_ values: [String: Any], reason: String, completion: @escaping (Bool) -> Void) {
@@ -116,7 +106,6 @@ final class HeaterLink: @unchecked Sendable {
                 if ok {
                     // A wiggle before the heater reports must restore these.
                     self.lastTimerStep = values["D03110"] as? Int ?? self.lastTimerStep
-                    if let power = values["D03102"] as? Int { self.lastPowerOn = power == 1 }
                 }
                 DispatchQueue.main.async { completion(ok) }
             }
@@ -291,7 +280,6 @@ final class HeaterLink: @unchecked Sendable {
                 status.removeValue(forKey: "D03211")  // nor the countdown it starts
             } else {
                 lastTimerStep = status["D03110"] as? Int ?? lastTimerStep
-                if let power = status["D03102"] as? Int { lastPowerOn = power == 1 }
             }
             lastStatus = Date()
             needsReport = false
@@ -333,33 +321,23 @@ final class HeaterLink: @unchecked Sendable {
     /// already has, do nothing (tried 2026-10-29). So a setting is changed
     /// and straight back, and the panel never shows the detour. Each command
     /// beeps (and is likely stored by the heater), so this happens at most every
-    /// five minutes, and only at launch or when the heater is back. The timer
-    /// is the safe setting: should the way back fail, the heater only switches
-    /// itself off in 30 minutes.
+    /// five minutes, and only at launch or when the heater is back.
+    ///
+    /// It always ends with no timer. A wiggle only happens while the heater
+    /// hasn't reported, so whether it is on is a guess, and a timer set on a
+    /// heater that is off switches it ON when it runs out: on 2026-11-30 the
+    /// Bathroom, off since its auto-off ran out while it was unreachable,
+    /// still counted as on with its 1-hour timer; the wiggle put that timer
+    /// back at 09:02 and the heater came on by itself at 10:02. A heater that
+    /// turns out to be on gets its auto-off timer again once it reports
+    /// (HeaterStore), and a timer of your own on it is cancelled: the price of
+    /// never switching a heater on by surprise.
     private func wiggle() {
         guard Date().timeIntervalSince(lastWiggle) > 300 else { return }
         // Never the target: on 2026-10-29 a target change switched the
-        // CX5120 on while it was off. A running timer is cancelled and set
-        // again, which restarts its countdown. A heater that is off ends with
-        // no timer, which has no use there.
-        // On without a timer, a heater set to switch itself off gets that
-        // timer now: a real change, so it reports, with one beep instead of two.
-        if lastPowerOn == true, lastTimerStep == 0, let step = autoOffStep {
-            lastWiggle = Date()
-            log.info("\(self.host, privacy: .public) setting its auto-off timer step \(step) instead of wiggling")
-            control(["D03110": step], reason: "auto-off timer (also asks the heater to report)") { [weak self] ok in
-                if ok { self?.lastTimerStep = step }
-            }
-            return
-        }
-        let change: (key: String, temporary: Int, real: Int)
-        if lastPowerOn == false {
-            change = ("D03110", 1, 0)
-        } else if let step = lastTimerStep {
-            change = ("D03110", step == 0 ? 1 : 0, step)
-        } else {
-            return
-        }
+        // CX5120 on while it was off. 30 minutes then none: should the way
+        // back fail it is sent again until taken (pendingRestore).
+        let change: (key: String, temporary: Int, real: Int) = ("D03110", lastTimerStep == 1 ? 2 : 1, 0)
         lastWiggle = Date()
         wiggling = change
         log.info("\(self.host, privacy: .public) wiggling \(change.key, privacy: .public) \(change.real) → \(change.temporary) → \(change.real)")

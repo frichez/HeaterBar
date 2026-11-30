@@ -640,8 +640,10 @@ struct HeaterCard: View {
         // Switching on clears a timer, so one only counts while on.
         let isActive = minutes > 0 && heater.isOn == true
         let choices = HeaterStore.timerChoices.filter { heater.hasTimerCountdown || $0.step > 1 }
-        let label = heater.hasTimerCountdown || heater.timerIsCounted
-            ? "Off in \(Self.duration(minutes))" : "Timer \(Self.duration(minutes))"
+        // Set by Eco when away (switch off after being away for…), not by hand.
+        let isAwayTimer = isActive && store.awayRestore[heater.id]?["timer"] == 1
+        let label = (heater.hasTimerCountdown || heater.timerIsCounted
+            ? "Off in \(Self.duration(minutes))" : "Timer \(Self.duration(minutes))") + (isAwayTimer ? " · away" : "")
         return Menu {
             ForEach(choices, id: \.step) { choice in
                 Button("Off in \(choice.label)") { store.setTimer(step: choice.step, for: heater.id) }
@@ -665,6 +667,7 @@ struct HeaterCard: View {
         .fixedSize()
         .disabled(heater.timerMinutesLeft == nil || heater.isOn != true)
         .help("Timer: switches the heater off after the chosen time." + (isActive ? " \(label)." : "")
+              + (isAwayTimer ? " Set by Eco when away, since you left the Mac; cancelled as soon as you are back." : "")
               + (heater.isOn == true ? "" : " Available while the heater is on: switching on clears it."))
     }
 

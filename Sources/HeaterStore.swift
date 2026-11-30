@@ -295,7 +295,6 @@ final class HeaterStore: ObservableObject {
         awayOffSteps = UserDefaults.standard.dictionary(forKey: Self.awayOffStepsKey) as? [String: Int] ?? [:]
         keptOnAtShutdown = Set(UserDefaults.standard.stringArray(forKey: Self.keptOnAtShutdownKey) ?? [])
         ventOpenSince = UserDefaults.standard.object(forKey: Self.ventOpenSinceKey) as? Date
-        for (id, link) in links { link.setAutoOff(step: autoOffStep(for: id)) }
         awayRestore = UserDefaults.standard.dictionary(forKey: Self.awayRestoreKey) as? [String: [String: Int]] ?? [:]
         presence.onChange = { [weak self] away in self?.presenceChanged(away) }
         deskThermometer.onReading = { [weak self] reading in self?.desk = reading }
@@ -479,7 +478,6 @@ final class HeaterStore: ObservableObject {
     func setAwayOff(step: Int?, for id: String) {
         awayOffSteps[id] = step
         UserDefaults.standard.set(awayOffSteps, forKey: Self.awayOffStepsKey)
-        links[id]?.setAutoOff(step: autoOffStep(for: id))
     }
 
     /// Auto-off, for a heater outside the Mac's room (the Bathroom): whenever
@@ -753,13 +751,11 @@ final class HeaterStore: ObservableObject {
             MainActor.assumeIsolated { self?.reachabilityChanged(reachable, for: id) }
         }
         links[id] = link
-        link.setAutoOff(step: autoOffStep(for: id))
         // A running timer's step is known only where minutes map back to one
         // (the CX5120 reports no countdown, just the step).
         let minutes = heater.timerMinutesLeft ?? 0
         link.seed(timerStep: timerStarts[id]?.step ?? (minutes == 0 ? 0
-                  : (1...13).first { Self.minutes(forTimerStep: $0) == minutes }),
-                  isOn: heater.isOn)
+                  : (1...13).first { Self.minutes(forTimerStep: $0) == minutes }))
         link.start()
     }
 
@@ -769,6 +765,9 @@ final class HeaterStore: ObservableObject {
     private func reachabilityChanged(_ reachable: Bool, for id: String) {
         guard let index = heaters.firstIndex(where: { $0.id == id }) else { return }
         let now = Date()
+        // Unseen while gone: its next report of being on without a timer gets
+        // the auto-off timer, as at launch (a wiggle on its return ends with none).
+        if !reachable { reportedOn[id] = nil }
         if reachable {
             // An Eco restore that got no reply, once the heater has reported.
             if awayRestore[id] != nil, !isAway {

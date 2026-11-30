@@ -78,7 +78,8 @@ The leaf menu chooses what a heater does when nobody is around.
     unless someone changed it meanwhile.
   - If the heater doesn't answer (the Mac just woke, a Wi-Fi drop), HeaterBar tries again, up to 5 times.
   - The same menu can also switch the heater off after 30 minutes, 1, 2 or 4 hours away. This uses the heater's own
-    timer, so it works even while the Mac sleeps. A timer you set yourself is left alone.
+    timer, so it works even while the Mac sleeps; the card's timer then reads "Off in 1h · away". A timer you set
+    yourself is left alone.
 - **Other rooms (the Bathroom)**: auto-off. Whenever the heater is switched on without a timer (here, in Air+ or on
   the heater), its timer is set to 1, 2 or 4 hours, so it is never forgotten on. That means a second beep.
 - **On shutdown** (every heater, on by default): when the Mac shuts down, the heaters that are on are switched off
@@ -123,8 +124,9 @@ HeaterBar.
 - **Person**: what the thermostat's motion sensor saw. A standing figure means someone was seen recently, a
   crossed-out person means no one for a while. Each change is in the event log.
 - **Flame**: a wood fire in the fireplace (see below).
-- **House**: home. An orange walking figure means away, either Nest's own Auto-Away (its motion sensor saw no one,
-  when Auto-Away is on) or phone away.
+- **House**: home. An orange walking figure means away. That is Nest's own Auto-Away (its motion sensor saw no one,
+  when Auto-Away is on), phone away, or heating switched off from another app ("Alexa, éteins le chauffage du
+  salon"; see [API](#api-applink)), which holds 15° until "allume le chauffage du salon".
 
 ### Phone away
 
@@ -259,8 +261,15 @@ distributed notifications: no port and no server. The protocol is described in C
   Nest, the bedroom and outdoor readings, and the target range.
 - `do HeaterBar set_power {"heater": "Office", "on": true}` switches heating on or off and keeps the target.
 - `do HeaterBar set_target {"heater": "Office", "target": 20}` sets the temperature to reach (5–37°).
-- The Nest is the heater `"Living room"`. Its `set_power` is heat or off, and its `set_target` is 9–32°, halves
-  allowed.
+- The Nest is the heater `"Living room"`. Its `set_target` is 9–32°, halves allowed. Its `set_power` doesn't switch
+  the thermostat off:
+  - `"on": false` is away: the eco temperature (15°), held across the schedule's steps. The house never gets
+    cold.
+  - `"on": true` switches heating on if needed and goes back to the program's temperature.
+  - A target set by hand, on the thermostat or in the panel, also ends the away.
+
+  The panel's own switch still switches the thermostat really off. A real off never ends by itself, because the
+  schedule only changes the target.
 - The answer comes once the heater or No Longer Evil has accepted the command, or says it didn't. These commands
   switch real devices at once; whether to confirm with a person first is the caller's choice.
 - Event `heating` `{"heater": "Living room", "heating", "room_temperature", "target"}`: the Nest's boiler started or
@@ -276,8 +285,13 @@ voice handling is in CommandBridge.
 - The heaters use CoAP on UDP 5683, encrypted as in the open-source `aioairctrl`.
 - Each heater is always reached from the same local port and subscription token. Restarts therefore replace the old
   subscription instead of piling up new ones.
-- The CX5120 publishes its status only after a command, so HeaterBar sends an empty one to ask. Its first reading can
-  take 10–15 seconds.
+- The CX5120 publishes its status only after a real change. To make it report at launch, or when it is back after
+  being unreachable, HeaterBar sets its timer to 30 minutes and straight back to none (two beeps). Its first
+  reading can take 10–15 seconds.
+- The ask always ends with no timer, because a timer set on a heater that is off switches it on when it runs out.
+  On 2026-11-30, the Bathroom heater's auto-off switched it off while it was unreachable. On its return, the ask
+  put back its 1-hour timer, and the heater came on by itself an hour later. A heater that turns out to be on gets
+  its auto-off timer again once it reports.
 - A command the heater accepted but then reported otherwise 12 seconds later is sent again.
 - `logs/2026-10-28-office-raw-status.log` is the raw capture from the day the codes were mapped.
 

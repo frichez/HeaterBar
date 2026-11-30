@@ -212,7 +212,7 @@ final class NestThermostat: ObservableObject {
     /// clicks make one change on the thermostat.
     func adjustTarget(by step: Double) {
         guard let current = status?.target else { return }
-        endPhoneAway(because: "target set by you")
+        endAway(because: "target set by you")
         let target = min(max(current + step, Self.targetRange.lowerBound), Self.targetRange.upperBound)
         status?.target = target
         pendingTarget = (target, Date().addingTimeInterval(600))
@@ -237,7 +237,7 @@ final class NestThermostat: ObservableObject {
 
     func setEco(_ isEco: Bool) {
         guard let status else { return }
-        endPhoneAway(because: isEco ? "eco set by you" : "eco switched off by you")
+        endAway(because: isEco ? "eco set by you" : "eco switched off by you")
         targetSend?.cancel()
         let target: Double
         if isEco {
@@ -261,7 +261,7 @@ final class NestThermostat: ObservableObject {
     }
 
     func setOn(_ isOn: Bool) {
-        endPhoneAway(because: isOn ? "heating switched on by you" : "heating switched off by you")
+        endAway(because: isOn ? "heating switched on by you" : "heating switched off by you")
         status?.isOn = isOn
         if !isOn { status?.isHeating = false }
         Task { await command("mode", ["mode": isOn ? "heat" : "off"], log: isOn ? "heat on" : "heat off") }
@@ -271,7 +271,7 @@ final class NestThermostat: ObservableObject {
     /// True once No Longer Evil accepted it.
     func setTarget(_ target: Double, by who: String) async -> Bool {
         guard status != nil else { return false }
-        endPhoneAway(because: "target set by \(who)")
+        endAway(because: "target set by \(who)")
         let value = min(max(target, Self.targetRange.lowerBound), Self.targetRange.upperBound)
         targetSend?.cancel()
         status?.target = value
@@ -283,10 +283,56 @@ final class NestThermostat: ObservableObject {
     /// For other apps (HeaterAPI, AppLink): heating on or off, like the panel's switch.
     func setOn(_ isOn: Bool, by who: String) async -> Bool {
         guard status != nil else { return false }
-        endPhoneAway(because: isOn ? "heating switched on by \(who)" : "heating switched off by \(who)")
+        endAway(because: isOn ? "heating switched on by \(who)" : "heating switched off by \(who)")
         status?.isOn = isOn
         if !isOn { status?.isHeating = false }
         return await command("mode", ["mode": isOn ? "heat" : "off"], log: isOn ? "heat on" : "heat off", by: who)
+    }
+
+    // MARK: - Away until switched on again
+
+    /// Heating "off" asked by another app (CommandBridge's "éteins le chauffage du salon"): the eco
+    /// temperature (15°), held across the schedule's steps like phone away, until heating is switched on
+    /// again, which goes back to the program. The thermostat itself stays on, so the house never falls
+    /// below the eco temperature, and nobody has to remember that a real off never ends by itself.
+    /// A target set by hand also ends it. Remembered across restarts.
+    @Published private(set) var isAwayHeld = UserDefaults.standard.bool(forKey: "nestAwayHeld")
+
+    private func setAwayHeld(_ held: Bool) {
+        isAwayHeld = held
+        UserDefaults.standard.set(held, forKey: "nestAwayHeld")
+    }
+
+    /// For other apps (HeaterAPI): away until switched on again. True once No Longer Evil accepted it.
+    func holdAway(by who: String) async -> Bool {
+        guard let status else { return false }
+        endAway(because: "away held by \(who)")
+        setAwayHeld(true)
+        targetSend?.cancel()
+        setEcoUntil(nil)
+        let target = status.ecoTemperature
+        self.status?.isOn = true
+        self.status?.target = target
+        pendingTarget = (target, Date().addingTimeInterval(600))
+        lastHoldSent = Date()
+        if !status.isOn, !(await command("mode", ["mode": "heat"], log: "heat on", by: who)) { return false }
+        return await command("temperature", ["value": target, "mode": "heat", "scale": "C"],
+                             log: String(format: "away until switched on again: target %.1f", target), by: who)
+    }
+
+    /// For other apps (HeaterAPI): heating on and back to the program, ending any away or eco.
+    func resumeProgram(by who: String) async -> Bool {
+        guard let status else { return false }
+        endAway(because: "heating switched on by \(who)")
+        targetSend?.cancel()
+        setEcoUntil(nil)
+        let target = status.programTemperature() ?? status.target
+        self.status?.isOn = true
+        self.status?.target = target
+        pendingTarget = (target, Date().addingTimeInterval(600))
+        if !status.isOn, !(await command("mode", ["mode": "heat"], log: "heat on", by: who)) { return false }
+        return await command("temperature", ["value": target, "mode": "heat", "scale": "C"],
+                             log: String(format: "heat on: target %.1f (program)", target), by: who)
     }
 
     // MARK: - Away by the family's phones
@@ -370,7 +416,8 @@ final class NestThermostat: ObservableObject {
     }
 
     private func goAway() {
-        guard let status, status.isOn else { return }
+        // Already held away (switched "off" by another app): nothing to lower.
+        guard let status, status.isOn, !isAwayHeld else { return }
         setPhoneAway(true)
         targetSend?.cancel()
         setEcoUntil(nil)
@@ -398,11 +445,11 @@ final class NestThermostat: ObservableObject {
         }
     }
 
-    /// Something else changed the target while the phones hold it away:
-    /// the schedule's next step (undone, at most every 15 minutes), or a
-    /// hand on the dial (then someone is home without a phone, and away ends).
+    /// Something else changed the target while the phones (or another app's
+    /// "off") hold it away: the schedule's next step (undone, at most every
+    /// 15 minutes), or a hand on the dial (then someone wants heat, and away ends).
     private func holdPhoneAway(_ next: Status) {
-        guard isPhoneAway, pendingTarget == nil, next.isOn, abs(next.target - next.ecoTemperature) >= 0.3 else { return }
+        guard isPhoneAway || isAwayHeld, pendingTarget == nil, next.isOn, abs(next.target - next.ecoTemperature) >= 0.3 else { return }
         if let program = next.programTemperature(), abs(next.target - program) < 0.3 {
             guard lastHoldSent.map({ Date().timeIntervalSince($0) > 900 }) ?? true else { return }
             lastHoldSent = Date()
@@ -411,14 +458,20 @@ final class NestThermostat: ObservableObject {
             pendingTarget = (target, Date().addingTimeInterval(600))
             Task {
                 await command("temperature", ["value": target, "mode": "heat", "scale": "C"],
-                              log: String(format: "away held over the schedule's step, target %.1f", target), by: "phones")
+                              log: String(format: "away held over the schedule's step, target %.1f", target),
+                              by: isPhoneAway ? "phones" : "held")
             }
         } else {
-            endPhoneAway(because: String(format: "target %.1f set on the thermostat", next.target))
+            endAway(because: String(format: "target %.1f set on the thermostat", next.target))
         }
     }
 
-    private func endPhoneAway(because reason: String) {
+    /// Ends phone away and an away held for another app.
+    private func endAway(because reason: String) {
+        if isAwayHeld {
+            setAwayHeld(false)
+            StatusLog().recordEvent("nest away ended: \(reason)", heater: Self.name)
+        }
         guard isPhoneAway else { return }
         setPhoneAway(false)
         StatusLog().recordEvent("nest phone away ended: \(reason)", heater: Self.name)
@@ -1179,7 +1232,7 @@ struct NestCard: View {
     /// is home.
     @ViewBuilder private var awayIcon: some View {
         if let status, nest.problem == nil {
-            let away = status.isAway || nest.isPhoneAway
+            let away = status.isAway || nest.isPhoneAway || nest.isAwayHeld
             let icon = Image(systemName: away ? "figure.walk.departure" : "house.fill")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(away ? Color.orange : nest.phoneAwayActive ? Color.accentColor : Color.secondary)
@@ -1223,8 +1276,9 @@ struct NestCard: View {
                                             : "Who is home is only checked while phone away is on.")
         }
         let eco = Self.degrees(status.ecoTemperature)
-        lines.append(nest.isPhoneAway ? "Away: no family phone is on the Wi-Fi, so the Nest holds \(eco) until one is back."
-                                      : "Home: Nest follows its program.")
+        lines.append(nest.isAwayHeld ? "Away: heating was switched off from another app (Alexa, …), so the Nest holds \(eco) until it is switched on again (\"allume le chauffage du salon\"), or a target is set."
+                     : nest.isPhoneAway ? "Away: no family phone is on the Wi-Fi, so the Nest holds \(eco) until one is back."
+                     : "Home: Nest follows its program.")
         if FamilyPhones.isConfigured {
             lines.append(nest.followsPhones
                 ? "Phone away is on: as soon as no family phone is on the Wi-Fi, the Nest goes to \(eco), and back to its program as soon as one is back. Click to switch it off."

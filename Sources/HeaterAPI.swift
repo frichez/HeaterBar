@@ -7,6 +7,8 @@ import Foundation
 ///   do  HeaterBar set_power    {"heater": "Office", "on": true}       (name or id; answers once the heater accepted)
 ///   do  HeaterBar set_target   {"heater": "Office", "target": 20}    (5–37 °C)
 ///   The Nest is the heater "Living room" (or "nest"): set_power / set_target too (9–32 °C, halves allowed).
+///   Its set_power off is away, not off: the eco temperature (15°) held across the schedule's steps until
+///   set_power on, which goes back to the program. The house never gets cold, and the program comes back.
 ///
 ///   event heating              {"heater": "Living room", "heating": true, "room_temperature", "target"}
 ///                              when the Nest's boiler starts (true) or stops (false) heating
@@ -47,7 +49,9 @@ final class HeaterAPI {
         if let s = nest?.status {
             j["nest"] = ["name": NestThermostat.name, "room_temperature": s.room, "target": s.target, "on": s.isOn,
                          "target_range": [NestThermostat.targetRange.lowerBound, NestThermostat.targetRange.upperBound],
-                         "heating": s.isHeating, "eco": s.isEco, "away": s.isAway, "humidity": orNull(s.humidity)]
+                         "heating": s.isHeating, "eco": s.isEco, "away": s.isAway || nest?.isPhoneAway == true || nest?.isAwayHeld == true,
+                         "away_held": nest?.isAwayHeld == true, "eco_temperature": s.ecoTemperature,
+                         "humidity": orNull(s.humidity)]
         }
         if let b = store.bedroom, let t = b.temperature {
             j["bedroom"] = ["name": b.name, "temperature": t, "humidity": orNull(b.humidity)]
@@ -62,7 +66,10 @@ final class HeaterAPI {
         switch action {
         case "set_power":
             guard let on = args["on"] as? Bool else { return reply(.failed("set_power needs \"on\": true or false")) }
-            Task { reply(await nest.setOn(on, by: "AppLink") ? .ok(state()) : .failed("the Nest did not accept the command")) }
+            Task {
+                let ok = on ? await nest.resumeProgram(by: "AppLink") : await nest.holdAway(by: "AppLink")
+                reply(ok ? .ok(state()) : .failed("the Nest did not accept the command"))
+            }
         case "set_target":
             guard let t = (args["target"] as? NSNumber)?.doubleValue, range.contains(t) else {
                 return reply(.failed("set_target needs \"target\" between \(Int(range.lowerBound)) and \(Int(range.upperBound))"))
