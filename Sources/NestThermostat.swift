@@ -647,7 +647,7 @@ final class NestThermostat: ObservableObject {
             let before = livingRoomTemps
                 .filter { (25 * 60...45 * 60).contains(netatmo.at.timeIntervalSince($0.at)) }
                 .min { abs(netatmo.at.timeIntervalSince($0.at) - 1800) < abs(netatmo.at.timeIntervalSince($1.at) - 1800) }
-            guard let before, netatmo.temp - before.temp >= 0.5 - 0.001, boilerOff(for: 5400, before: netatmo.at) else { return }
+            guard let before, netatmo.temp - before.temp >= 0.5 - 0.001, boilerOff(for: 3600, before: netatmo.at) else { return }
             lightFire(netatmo: netatmo.temp, nest: nest,
                       log: String(format: "fire lit: living room up %.1f° to %.1f° in %ld min with the boiler off (Netatmo)",
                                   netatmo.temp - before.temp, netatmo.temp, Int(netatmo.at.timeIntervalSince(before.at) / 60)))
@@ -692,11 +692,22 @@ final class NestThermostat: ObservableObject {
     }
 
     /// Whether the boiler has not heated for `span` before `date`, as far as
-    /// the minutes recorded tell.
+    /// the minutes recorded tell: for the Netatmo, the 30-minute rise and the
+    /// 30 minutes before it, when the room never rose more than 0.3° without a
+    /// fire. A run under 5 minutes doesn't count: it can't warm the room, and
+    /// on 2026-12-05 one (the boiler had just started when the heating was
+    /// switched off by voice at 12:31) held back a fire lit at 12:45 until 14:28.
     private func boilerOff(for span: TimeInterval, before date: Date) -> Bool {
         guard status?.isHeating == false else { return false }
-        let recent = (history.samples[Self.historyID] ?? []).filter { $0.time > date - span && $0.time <= date }
-        return recent.count >= 4 && !recent.contains { $0.isHeating }
+        // From 5 minutes earlier, so a run that began before the span is measured whole.
+        let samples = (history.samples[Self.historyID] ?? []).filter { $0.time > date - span - 300 && $0.time <= date }
+        guard samples.filter({ $0.time > date - span }).count >= 4 else { return false }
+        var run = 0
+        for sample in samples {
+            run = sample.isHeating ? run + 1 : 0
+            if run >= 5 { return false }
+        }
+        return true
     }
 
     private func setFire(_ since: Date?, log: String) {

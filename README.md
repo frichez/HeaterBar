@@ -148,10 +148,14 @@ Each command is in the event log, marked "(phones)".
 
 A wood fire warms the living room fast while the boiler is off, and that is how HeaterBar tells one is lit:
 
-- **With the Netatmo**: the room rose 0.5° in about 30 minutes, with the boiler off for the 1.5 hours before. On the
-  days measured, the room never rose more than 0.3° in 30 minutes without a fire, and a fire gave 0.6° to 0.8°.
+- **With the Netatmo**: the room rose 0.5° in about 30 minutes, with the boiler off during that time and the 30
+  minutes before. On the days measured, the room never rose more than 0.3° in 30 minutes without a fire then, and a
+  fire gave 0.6° or more.
 - **Without the Netatmo**: the thermostat's reading rose 0.9° within an hour, with the boiler off for the 2 hours
   before. The thermostat is coarser, so this is slower to notice.
+
+A boiler run under 5 minutes doesn't count, because it can't warm the room. On 2026-12-05, a 1-minute run at 12:31,
+just before the heating was switched off by voice, held back a fire lit at 12:45 until 14:28.
 
 The fire counts as out once the room is back 0.5° (Netatmo) or 1° (thermostat) below its warmest since the fire was
 lit, or once the boiler heats again. While it burns, an orange flame shows beside the name, and the graph shades the
