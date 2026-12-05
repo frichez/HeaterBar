@@ -261,8 +261,9 @@ Other apps on this Mac use HeaterBar through AppLink (`Sources/AppLink.swift`, `
 distributed notifications: no port and no server. The protocol is described in CommandBridge's README
 (`~/Projects/CommandBridge`).
 
-- `get HeaterBar`: each heater (id, name, model, on, target, room temperature, heating, mode, stale, problem), the
-  Nest, the bedroom and outdoor readings, and the target range.
+- `get HeaterBar`: each heater (id, name, model, on, target, room temperature, desk humidity, heating, mode, stale,
+  problem), the Nest (with the living room's humidity and its Netatmo CO2 in ppm), the bedroom (temperature,
+  humidity, CO2) and outdoor readings, and the target range. A value not known or too old is `null`.
 - `do HeaterBar set_power {"heater": "Office", "on": true}` switches heating on or off and keeps the target.
 - `do HeaterBar set_target {"heater": "Office", "target": 20}` sets the temperature to reach (5–37°).
 - The Nest is the heater `"Living room"`. Its `set_target` is 9–32°, halves allowed. Its `set_power` doesn't switch
@@ -278,6 +279,11 @@ distributed notifications: no port and no server. The protocol is described in C
   switch real devices at once; whether to confirm with a person first is the caller's choice.
 - Event `heating` `{"heater": "Living room", "heating", "room_temperature", "target"}`: the Nest's boiler started or
   stopped heating (read once a minute; nothing at launch).
+- Event `air` `{"room": "living room" | "bedroom", "co2", "high"}`: a Netatmo CO2 reached 1500 ppm (`high`: true) or
+  fell back under 1000 (false).
+- Event `frost` `{"frost", "temperature"}`: outside reached 0° (true) or climbed back to 1° (false).
+- Event `fire` `{"fire", "room_temperature"}`: a wood fire noticed lit (true) or out (false).
+- None of these is sent at launch: only changes.
 
 CommandBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (done at once, no confirmation). All the
 voice handling is in CommandBridge.

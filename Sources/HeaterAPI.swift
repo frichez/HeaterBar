@@ -12,6 +12,12 @@ import Foundation
 ///
 ///   event heating              {"heater": "Living room", "heating": true, "room_temperature", "target"}
 ///                              when the Nest's boiler starts (true) or stops (false) heating
+///   event air                  {"room": "living room" | "bedroom", "co2": 1530, "high": true}
+///                              Netatmo CO2 reaching 1500 ppm (high) or back under 1000 (not high)
+///   event fire                 {"fire": true, "room_temperature": 21.3}   a wood fire noticed lit (true) or out (false)
+///   event frost                {"frost": true, "temperature": -0.4}
+///                              outside reaching 0° (frost) or back to 1° (not frost)
+///   None of these is sent at launch: only changes.
 ///
 /// Actions switch real devices at once; whether to confirm with a person first is the caller's choice.
 @MainActor
@@ -20,6 +26,11 @@ final class HeaterAPI {
     private let nest: NestThermostat?
     private var nestWatch: AnyCancellable?
     private var nestHeating: Bool?
+    private var watches: [AnyCancellable] = []
+    private var airHigh: [String: Bool] = [:], frost: Bool?
+
+    /// CO2 in ppm: the air needs renewing from `airBad`, and is fine again under `airGood`.
+    static let airBad = 1500, airGood = 1000
 
     init(store: HeaterStore, nest: NestThermostat?) { self.store = store; self.nest = nest }
 
@@ -34,6 +45,34 @@ final class HeaterAPI {
             AppLink.send(event: "heating", ["heater": NestThermostat.name, "heating": s.isHeating,
                                             "room_temperature": s.room, "target": s.target])
         }
+        watchReadings()
+    }
+
+    /// The air, fire and frost events, from the readings HeaterBar already gets (Netatmo every 10 minutes).
+    private func watchReadings() {
+        store.$bedroom.sink { [weak self] b in self?.air("bedroom", b?.co2) }.store(in: &watches)
+        nest?.$indoor.sink { [weak self] i in self?.air("living room", i?.co2) }.store(in: &watches)
+        nest?.$fireSince.map { $0 != nil }.removeDuplicates().dropFirst().sink { [weak self] lit in
+            AppLink.send(event: "fire", ["fire": lit,
+                                         "room_temperature": self?.nest?.indoor?.temperature ?? self?.nest?.status?.room ?? NSNull()])
+        }.store(in: &watches)
+        store.$outdoor.sink { [weak self] o in
+            guard let self, let t = o?.temperature else { return }
+            guard let was = frost else { frost = t <= 0; return }
+            let now = was ? t < 1 : t <= 0
+            guard now != was else { return }
+            frost = now
+            AppLink.send(event: "frost", ["frost": now, "temperature": t])
+        }.store(in: &watches)
+    }
+
+    private func air(_ room: String, _ co2: Int?) {
+        guard let co2 else { return }
+        guard let was = airHigh[room] else { airHigh[room] = co2 >= Self.airBad; return }
+        let now = was ? co2 >= Self.airGood : co2 >= Self.airBad
+        guard now != was else { return }
+        airHigh[room] = now
+        AppLink.send(event: "air", ["room": room, "co2": co2, "high": now])
     }
 
     private func state() -> [String: Any] {
@@ -42,6 +81,7 @@ final class HeaterAPI {
              "on": h.isOn ?? NSNull(), "target": h.target ?? NSNull(),
              "room_temperature": (store.desk(for: h)?.temperature ?? h.roomTemperature) ?? NSNull(),
              "heating": h.isHeating, "mode": h.mode.map { "\($0)" } ?? NSNull(),
+             "humidity": orNull(store.desk(for: h)?.humidity),
              "stale": h.isStale, "problem": h.problem ?? NSNull()]
         }
         var j: [String: Any] = ["heaters": heaters,
@@ -51,10 +91,12 @@ final class HeaterAPI {
                          "target_range": [NestThermostat.targetRange.lowerBound, NestThermostat.targetRange.upperBound],
                          "heating": s.isHeating, "eco": s.isEco, "away": s.isAway || nest?.isPhoneAway == true || nest?.isAwayHeld == true,
                          "away_held": nest?.isAwayHeld == true, "eco_temperature": s.ecoTemperature,
-                         "humidity": orNull(s.humidity)]
+                         "humidity": orNull(s.humidity),
+                         // CO2 in ppm from the Netatmo main module, in the living room, while recent.
+                         "co2": orNull(nest?.indoor.flatMap { Date().timeIntervalSince($0.measuredAt) < NetatmoStation.maxAge ? $0.co2 : nil })]
         }
         if let b = store.bedroom, let t = b.temperature {
-            j["bedroom"] = ["name": b.name, "temperature": t, "humidity": orNull(b.humidity)]
+            j["bedroom"] = ["name": b.name, "temperature": t, "humidity": orNull(b.humidity), "co2": orNull(b.co2)]
         }
         if let o = store.outdoor { j["outdoor"] = ["temperature": o.temperature, "humidity": orNull(o.humidity)] }
         return j
