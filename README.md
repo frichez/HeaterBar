@@ -126,7 +126,8 @@ HeaterBar.
 - **Flame**: a wood fire in the fireplace (see below).
 - **House**: home. An orange walking figure means away. That is Nest's own Auto-Away (its motion sensor saw no one,
   when Auto-Away is on), phone away, or heating switched off from another app ("Alexa, éteins le chauffage du
-  salon"; see [API](#api-applink)), which holds 15° until "allume le chauffage du salon".
+  salon"; see [API](#api-applink)), which holds 15° until "allume le chauffage du salon", or until everybody has
+  left and the first phone is back.
 
 ### Phone away
 
@@ -272,6 +273,7 @@ distributed notifications: no port and no server. The protocol is described in C
     cold.
   - `"on": true` switches heating on if needed and goes back to the program's temperature.
   - A target set by hand, on the thermostat or in the panel, also ends the away.
+  - When everybody leaves, phone away takes over, so the program comes back with the first phone home.
 
   The panel's own switch still switches the thermostat really off. A real off never ends by itself, because the
   schedule only changes the target.

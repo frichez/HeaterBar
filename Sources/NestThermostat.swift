@@ -416,8 +416,18 @@ final class NestThermostat: ObservableObject {
     }
 
     private func goAway() {
-        // Already held away (switched "off" by another app): nothing to lower.
-        guard let status, status.isOn, !isAwayHeld else { return }
+        guard let status, status.isOn else { return }
+        // Already held away (switched "off" by another app): nothing to lower,
+        // but from now on the phones decide, so the first phone back brings the
+        // schedule back. (2026-12-05: "off" by voice at 12:31, everybody out at
+        // 19:58, back at 23:33 and 08:28, and the Nest still held 15° the next
+        // morning.)
+        if isAwayHeld {
+            setAwayHeld(false)
+            setPhoneAway(true)
+            StatusLog().recordEvent("nest away now follows the phones: nobody home", heater: Self.name)
+            return
+        }
         setPhoneAway(true)
         targetSend?.cancel()
         setEcoUntil(nil)
@@ -1287,7 +1297,7 @@ struct NestCard: View {
                                             : "Who is home is only checked while phone away is on.")
         }
         let eco = Self.degrees(status.ecoTemperature)
-        lines.append(nest.isAwayHeld ? "Away: heating was switched off from another app (Alexa, …), so the Nest holds \(eco) until it is switched on again (\"allume le chauffage du salon\"), or a target is set."
+        lines.append(nest.isAwayHeld ? "Away: heating was switched off from another app (Alexa, …), so the Nest holds \(eco) until it is switched on again (\"allume le chauffage du salon\"), a target is set, or everybody leaves and comes back."
                      : nest.isPhoneAway ? "Away: no family phone is on the Wi-Fi, so the Nest holds \(eco) until one is back."
                      : "Home: Nest follows its program.")
         if FamilyPhones.isConfigured {
