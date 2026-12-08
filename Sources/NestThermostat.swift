@@ -863,6 +863,10 @@ struct NestCard: View {
     @State private var isFlipped = false
     @State private var daysBack = 0
     @State private var showsHumidity = false
+    /// Shared with the heaters' cards: a click shows the total instead of today, on every card.
+    @AppStorage("energyShowsTotal") private var energyShowsTotal = false
+    /// The boiler on the archived days before `day`, read again once a day.
+    @State private var archivedBoiler: (day: Date, minutes: Int, starts: Int, since: Date?)?
 
     private var status: NestThermostat.Status? { nest.status }
     private var isOn: Bool { status?.isOn == true }
@@ -1002,7 +1006,7 @@ struct NestCard: View {
                 HStack { Spacer(); ecoButton }
             }
             HStack(spacing: 6) {
-                boilerRow(daysBack: 0)
+                boilerTodayRow
                 Spacer()
                 flipButton("chart.xyaxis.line", help: "Show the temperature graph")
             }
@@ -1032,6 +1036,43 @@ struct NestCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The front's last line, as on the heaters' cards: the boiler today, or
+    /// (a click switches every card) its total since HeaterBar started
+    /// following the thermostat, from the minute archive.
+    private var boilerTodayRow: some View {
+        let today = Calendar.current.startOfDay(for: Date())
+        let todayMinutes = nest.history.heatingMinutes(for: NestThermostat.historyID,
+                                                       in: DateInterval(start: today, end: Date())) ?? 0
+        let text: String, help: String
+        if energyShowsTotal {
+            if archivedBoiler?.day != today {
+                let t = MinuteArchive.heatingTotals(heater: NestThermostat.name, before: today)
+                DispatchQueue.main.async { archivedBoiler = (today, t.minutes, t.starts, t.since) }
+            }
+            let minutes = (archivedBoiler?.minutes ?? 0) + todayMinutes
+            let starts = (archivedBoiler?.starts ?? 0) + boilerRuns(in: TemperatureChart.day(0)).count
+            let since = archivedBoiler?.since.map { " since " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""
+            text = "Total · boiler \(Self.duration(minutes)) · \(starts) starts"
+            help = "Time the boiler heated and how often it started\(since)"
+        } else {
+            text = "Today · boiler \(Self.duration(todayMinutes))"
+            help = "Time the boiler heated today"
+        }
+        return Button { energyShowsTotal.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "flame").foregroundStyle(nest.status?.isHeating == true ? Color.orange : Color.secondary)
+                Text(text).monospacedDigit().lineLimit(1)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .frame(height: 24)
+        .help(help + ". Click to switch between today and the total.")
     }
 
     /// How long the boiler ran that day, from the minutes kept for the graph.
@@ -1125,6 +1166,11 @@ struct NestCard: View {
                 : step.time.formatted(.dateTime.weekday(.abbreviated)) + " " + time
             return "\(when) → \(Self.degrees(step.temp))"
         }.joined(separator: " · ")
+    }
+
+    /// "54h20" or "25 min".
+    private static func duration(_ minutes: Int) -> String {
+        minutes >= 60 ? String(format: "%dh%02d", minutes / 60, minutes % 60) : "\(minutes) min"
     }
 
     /// "Last ran 19:40–20:05 · 6 starts today", or "Running since 21:02 …".

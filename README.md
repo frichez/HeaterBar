@@ -113,7 +113,10 @@ The thermostat drives the boiler, so this card is about the whole house.
   over. A second click goes back to the program at once.
 - **Program strip**: today's program (darker is warmer), the boiler's runs under it, and the present as a white line.
   Then come the next two changes ("Next 22:30 → 19° · 07:00 → 20°"), the last run and the day's starts ("Last ran
-  19:40–20:05 · 6 starts today"; many short runs mean the boiler is cycling), and the time the boiler heated today.
+  19:40–20:05 · 6 starts today"; many short runs mean the boiler is cycling).
+- **Today · boiler 2h10**: the time the boiler heated today, on the last line as on the heaters' cards. Click it
+  to switch every card between today and the total; here the total is the boiler's time and starts since HeaterBar
+  started following the thermostat ("Total · boiler 38h46 · 130 starts", from the minute archive).
 
 The boiler also heats the hot water, but the thermostat only controls the heating, so the hot water is invisible to
 HeaterBar.
@@ -285,6 +288,14 @@ distributed notifications: no port and no server. The protocol is described in C
   fell back under 1000 (false).
 - Event `frost` `{"frost", "temperature"}`: outside reached 0° (true) or climbed back to 1° (false).
 - Event `fire` `{"fire", "room_temperature"}`: a wood fire noticed lit (true) or out (false).
+- Event `power` `{"heater", "on", "by", "reason", "room_temperature"}`: a Philips heater reported switching on or
+  off. `by` says who, as far as HeaterBar can tell:
+  - `"heater"`: its button or the Philips app (HeaterBar can't tell which);
+  - `"timer"`: its timer ran out;
+  - `"HeaterBar"`: a command from here, with `reason` (`"you"` in the panel, `"AppLink"`, `"auto-off: …"`, Eco when
+    away, …).
+
+  Switches by `"heater"` or `"timer"` also go in the event log, e.g. `switched on at the heater or in the Philips app`.
 - None of these is sent at launch: only changes.
 
 CommandBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (done at once, no confirmation). All the

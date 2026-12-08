@@ -195,6 +195,30 @@ enum MinuteArchive {
 
     private static func url(_ day: String) -> URL { folder.appendingPathComponent(day + ".csv") }
 
+    /// A heater's (or the Nest's) heating on the archived days before `day`:
+    /// the minutes, the runs (a gap of more than 3 minutes ends one, as on the
+    /// card) and the first day archived.
+    static func heatingTotals(heater: String, before day: Date) -> (minutes: Int, starts: Int, since: Date?) {
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasSuffix(".csv") }.sorted()
+        let cutoff = dayFormat.string(from: day)
+        var minutes = 0, starts = 0, since: Date?
+        var lastHeating: Date?
+        for file in files where String(file.dropLast(4)) < cutoff {
+            guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8) else { continue }
+            for line in text.split(separator: "\n").dropFirst() {
+                let fields = line.split(separator: ",", maxSplits: 5, omittingEmptySubsequences: false)
+                guard fields.count > 4, fields[1] == heater, let time = timeFormat.date(from: String(fields[0])) else { continue }
+                since = since ?? dayFormat.date(from: String(file.dropLast(4)))
+                guard fields[4] == "1" else { continue }
+                minutes += 1
+                if lastHeating.map({ time.timeIntervalSince($0) > 180 }) ?? true { starts += 1 }
+                lastHeating = time
+            }
+        }
+        return (minutes, starts, since)
+    }
+
     private static func line(_ sample: TemperatureSample, heater: String) -> String {
         func number(_ value: Double?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "" }
         func flag(_ value: Bool?) -> String { value.map { $0 ? "1" : "0" } ?? "" }

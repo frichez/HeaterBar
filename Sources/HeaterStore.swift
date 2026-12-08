@@ -251,6 +251,13 @@ final class HeaterStore: ObservableObject {
     private var restoreAttempts: [String: Int] = [:]
     /// Power in each heater's last live status, to see it being switched on.
     private var reportedOn: [String: Bool] = [:]
+    /// The last power command sent from here per heater, to tell a switch
+    /// from HeaterBar from one at the heater's button or in the Philips app.
+    private var lastPowerSent: [String: (isOn: Bool, reason: String, at: Date)] = [:]
+    /// A heater reporting it switched on or off, with who did it as far as
+    /// HeaterBar can tell (see `PowerChange`). Not at launch, nor on coming
+    /// back from unreachable: only a change between two live reports.
+    var onPowerChange: ((PowerChange) -> Void)?
     /// For heaters without a countdown (CX5120): the timer step and when it
     /// was set, seen in a live report or sent from here, to count it down.
     private var timerStarts: [String: (step: Int, at: Date)] = [:]
@@ -443,6 +450,7 @@ final class HeaterStore: ObservableObject {
         let token = UUID()
         rearming[id] = token
         holdPower(on: id)
+        lastPowerSent[id] = (false, "re-arm after fan", Date())
         link.send(["D03102": 0], reason: "re-arm after fan (off)") { [weak self] ok in
             guard ok else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -450,6 +458,7 @@ final class HeaterStore: ObservableObject {
                     guard let self, self.rearming[id] == token else { return }
                     self.rearming[id] = nil
                     self.holdPower(on: id)
+                    self.lastPowerSent[id] = (true, "re-arm after fan", Date())
                     link.send(["D03102": 1], reason: "re-arm after fan (on)") { _ in }
                 }
             }
@@ -658,6 +667,7 @@ final class HeaterStore: ObservableObject {
         pendingChanges[id] = change
         let command = UUID(), sentAt = Date()
         for key in values.keys { lastCommand[id, default: [:]][key] = command }
+        if let power = values["D03102"] as? Int { lastPowerSent[id] = (power != 0, reason, sentAt) }
 
         link.send(values, reason: reason) { [weak self] ok in
             MainActor.assumeIsolated {
@@ -813,6 +823,9 @@ final class HeaterStore: ObservableObject {
         guard let index = heaters.firstIndex(where: { $0.id == id }) else { return }
         heaters[index].lastSeen = cachedTime ?? Date()
         heaters[index].isStale = cachedTime != nil
+        // The timer before this report: running out, it is what switched the heater.
+        let timerBefore = (reported[id]?.values["D03110"] as? Int ?? 0) != 0
+        let timerLeftBefore = heaters[index].timerMinutesLeft ?? 0
         if cachedTime == nil { reported[id] = (status, Date()) }
         let pending = pendingChanges[id].flatMap { Date().timeIntervalSince($0.since) < 8 ? $0 : nil }
         if pending == nil { pendingChanges[id] = nil }
@@ -888,11 +901,34 @@ final class HeaterStore: ObservableObject {
         if cachedTime == nil, let power = status["D03102"] as? Int {
             let wasOn = reportedOn[id]
             reportedOn[id] = power != 0
+            if let wasOn, wasOn != (power != 0) {
+                powerChanged(index, isOn: power != 0, timerRanOut: timerBefore && timerLeftBefore <= 2, at: now)
+            }
             if power != 0, wasOn != true, (status["D03110"] as? Int ?? 0) == 0, let step = autoOffStep(for: id) {
                 heaters[index].timerMinutesLeft = Self.minutes(forTimerStep: step)
                 send(["D03110": step], to: id, reason: "auto-off: switched on")
             }
         }
+    }
+
+    /// Who switched a heater: a power command from here within the last
+    /// minute that matches, else a timer just running out, else someone at
+    /// the heater's button or in the Philips app (HeaterBar can't tell which).
+    private func powerChanged(_ index: Int, isOn: Bool, timerRanOut: Bool, at now: Date) {
+        let heater = heaters[index]
+        let change: PowerChange
+        if let sent = lastPowerSent[heater.id], sent.isOn == isOn, now.timeIntervalSince(sent.at) < 60 {
+            change = PowerChange(heater: heater.name, isOn: isOn, by: .heaterBar, reason: sent.reason)
+        } else if timerRanOut {
+            change = PowerChange(heater: heater.name, isOn: isOn, by: .timer, reason: nil)
+        } else {
+            change = PowerChange(heater: heater.name, isOn: isOn, by: .heater, reason: nil)
+        }
+        if change.by != .heaterBar {
+            statusLog.recordEvent("switched \(isOn ? "on" : "off") " + (change.by == .timer
+                ? "by its timer" : "at the heater or in the Philips app"), heater: heater.name, at: now)
+        }
+        onPowerChange?(change)
     }
 
     /// Bills the power drawn since the last call and records the minute in the
@@ -961,4 +997,15 @@ final class HeaterStore: ObservableObject {
         heaters.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         UserDefaults.standard.set(try? JSONEncoder().encode(heaters), forKey: Self.savedKey)
     }
+}
+
+/// A heater reported switching on or off. `by`: a command from HeaterBar
+/// (`reason` says why: "you", "AppLink", "auto-off: …", "away", …), its own
+/// timer running out, or the heater itself (its button or the Philips app).
+struct PowerChange {
+    enum Source: String { case heaterBar = "HeaterBar", timer, heater }
+    let heater: String
+    let isOn: Bool
+    let by: Source
+    let reason: String?
 }

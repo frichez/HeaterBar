@@ -15,6 +15,10 @@ import Foundation
 ///   event air                  {"room": "living room" | "bedroom", "co2": 1530, "high": true}
 ///                              Netatmo CO2 reaching 1500 ppm (high) or back under 1000 (not high)
 ///   event fire                 {"fire": true, "room_temperature": 21.3}   a wood fire noticed lit (true) or out (false)
+///   event power                {"heater": "Bathroom", "on": true, "by": "heater", "reason": null, "room_temperature": 18}
+///                              a Philips heater reporting it switched on or off. by: "heater" (its button or the
+///                              Philips app), "timer" (its timer ran out) or "HeaterBar" (reason: "you" in the
+///                              panel, "AppLink", "auto-off: …", Eco when away, …)
 ///   event frost                {"frost": true, "temperature": -0.4}
 ///                              outside reaching 0° (frost) or back to 1° (not frost)
 ///   None of these is sent at launch: only changes.
@@ -46,6 +50,12 @@ final class HeaterAPI {
                                             "room_temperature": s.room, "target": s.target])
         }
         watchReadings()
+        store.onPowerChange = { [weak self] c in
+            let room = self.flatMap { api in api.store.heaters.first { $0.name == c.heater }.flatMap {
+                api.store.desk(for: $0)?.temperature ?? $0.roomTemperature } }
+            AppLink.send(event: "power", ["heater": c.heater, "on": c.isOn, "by": c.by.rawValue,
+                                          "reason": c.reason ?? NSNull(), "room_temperature": room ?? NSNull()])
+        }
     }
 
     /// The air, fire and frost events, from the readings HeaterBar already gets (Netatmo every 10 minutes).
