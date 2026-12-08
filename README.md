@@ -82,6 +82,11 @@ The leaf menu chooses what a heater does when nobody is around.
     yourself is left alone.
 - **Other rooms (the Bathroom)**: auto-off. Whenever the heater is switched on without a timer (here, in Air+ or on
   the heater), its timer is set to 1, 2 or 4 hours, so it is never forgotten on. That means a second beep.
+- **Eco from another app** (every heater): the same menu's first choice (lower by 1° or 2°, or switch off) is also
+  what eco does when another app switches it on (`set_eco`, see [API](#api-applink); e.g. CommandBridge). It holds
+  until that app switches eco off, then the heater is put back as above. Leaving the Mac and coming back don't end
+  it, and it sets no timer. The card then reads "Eco · target lowered". With "Do nothing", `set_eco` answers that no
+  eco is set.
 - **On shutdown** (every heater, on by default): when the Mac shuts down, the heaters that are on are switched off
   first, so none keeps heating with nobody watching. A restart, logging out or Quit leaves them as they are.
 
@@ -110,7 +115,12 @@ The thermostat drives the boiler, so this card is about the whole house.
   - While the boiler heats, Nest's own estimate shows, e.g. "21° in 25 min".
 - **Heating** on (following the target) or off.
 - **Eco leaf**: lowers the target to the eco temperature (15°) until the program's next step, which then takes
-  over. A second click goes back to the program at once.
+  over. A second click goes back to the program at once. The leaf is also green when eco comes from elsewhere, and
+  its help says why:
+  - another app switched eco on (CommandBridge, when nobody is home): held until it switches eco off;
+  - heating switched off from another app ("Alexa, éteins le chauffage du salon"): held until "allume le chauffage
+    du salon";
+  - Nest's own Auto-Away.
 - **Program strip**: today's program (darker is warmer), the boiler's runs under it, and the present as a white line.
   Then come the next two changes ("Next 22:30 → 19° · 07:00 → 20°"), the last run and the day's starts ("Last ran
   19:40–20:05 · 6 starts today"; many short runs mean the boiler is cycling).
@@ -127,26 +137,22 @@ HeaterBar.
 - **Person**: what the thermostat's motion sensor saw. A standing figure means someone was seen recently, a
   crossed-out person means no one for a while. Each change is in the event log.
 - **Flame**: a wood fire in the fireplace (see below).
-- **House**: home. An orange walking figure means away. That is Nest's own Auto-Away (its motion sensor saw no one,
-  when Auto-Away is on), phone away, or heating switched off from another app ("Alexa, éteins le chauffage du
-  salon"; see [API](#api-applink)), which holds 15° until "allume le chauffage du salon", or until everybody has
-  left and the first phone is back.
 
-### Phone away
+### Eco while nobody is home
 
-When PresenceBar is running (see [Setup](#setup)), the house is a button. Click it (it turns blue) to let the family's
-phones send the Nest away and back. Its help says who is home.
+HeaterBar doesn't know who is home, and asks no app. CommandBridge listens to PresenceBar's arrivals and departures:
+when nobody is home any more it switches the living room's eco on (`set_eco`, see [API](#api-applink)), and off
+when someone is back. Nothing is polled.
 
-- When nobody is home, the target goes to the eco temperature (15°). While away, the schedule's next steps are undone.
-- When a phone is back, the target returns to the program's temperature.
-- A target set by hand ends the away: someone is home without a phone. Only a change in who is home acts, so
-  HeaterBar doesn't fight that person.
-- While Nest's own Auto-Away is on, the thermostat handles home and away itself. The house is then no longer a
-  button, and the phones aren't read.
-- When who is home isn't known (PresenceBar not running, unable to read the router, or its answer over 25 minutes
-  old), nothing is decided.
+- Eco on: the target goes to the eco temperature (15°), and the schedule's next steps are undone until eco off.
+- Eco off: the target returns to the program's temperature.
+- A target set by hand, or a click on the leaf, ends it: someone is home without a phone. CommandBridge only sends
+  a change, so it doesn't fight that person.
+- If the heating was switched off from another app ("Alexa, éteins le chauffage du salon") when eco comes on, eco
+  takes over, so eco off brings the program back.
+- When CommandBridge isn't running, nobody switches eco, so the Nest stays as it is.
 
-Each command is in the event log, marked "(phones)".
+Each command is in the event log, marked with the app that sent it, e.g. "(CommandBridge)".
 
 ### Fire in the fireplace
 
@@ -196,8 +202,7 @@ heater's state changes (a change in the room temperature alone isn't logged), an
 - each command HeaterBar sent, why, and the answer;
 - a heater unreachable or reachable again, and fault codes;
 - the boiler starting and stopping;
-- the Nest's sensor, phone away, and fire lit or out;
-- changes in who is home;
+- the Nest's sensor, eco from another app, and fire lit or out;
 - the window vent.
 
 The footer's table button opens today's file. In regions that use a decimal comma, Numbers and Excel expect
@@ -247,9 +252,8 @@ only appears once it is set up. Keys stay in `~/.config`, never in this reposito
   Open-Meteo's weather model, for the location in `~/.config/heaterbar/location.json`
   (`{"place", "latitude", "longitude"}`, kept out of the repo). Open-Meteo always supplies the weather symbol, and the
   header's help says which source is in use.
-- **Who is home**: PresenceBar, on this Mac, reads the family's iPhones from the TP-Link Archer router. HeaterBar asks
-  it through AppLink every minute while phone away is on, and not at all while it's off.
-  HeaterBar doesn't sign in to the router itself, because the router allows one admin session at a time.
+- **Who is home**: nothing to set up in HeaterBar, which depends on no other app. CommandBridge switches the living
+  room's eco from PresenceBar's events (PresenceBar reads the family's iPhones from the TP-Link Archer router).
 - **Desk thermometer**: flash the Xiaomi thermometer once with pvvx's firmware:
   1. Add it in Mi Home.
   2. Get its Mi Token and Bind Key with
@@ -261,42 +265,84 @@ only appears once it is set up. Keys stay in `~/.config`, never in this reposito
 
 ## API (AppLink)
 
-Other apps on this Mac use HeaterBar through AppLink (`Sources/AppLink.swift`, `Sources/HeaterAPI.swift`), which uses
-distributed notifications: no port and no server. The protocol is described in CommandBridge's README
-(`~/Projects/CommandBridge`).
+HeaterBar's public API, for the other apps on this Mac. It runs over AppLink (`Sources/AppLink.swift`), which uses
+distributed notifications: no port, no server, nothing reachable from the network. The handlers are in
+`Sources/HeaterAPI.swift`; the protocol is described in CommandBridge's README (`~/Projects/CommandBridge`). From a
+shell, CommandBridge can call it: `CommandBridge get HeaterBar`.
 
-- `get HeaterBar`: each heater (id, name, model, on, target, room temperature, desk humidity, heating, mode, stale,
-  problem), the Nest (with the living room's humidity and its Netatmo CO2 in ppm), the bedroom (temperature,
-  humidity, CO2) and outdoor readings, and the target range. A value not known or too old is `null`.
-- `do HeaterBar set_power {"heater": "Office", "on": true}` switches heating on or off and keeps the target.
-- `do HeaterBar set_target {"heater": "Office", "target": 20}` sets the temperature to reach (5–37°).
-- The Nest is the heater `"Living room"`. Its `set_target` is 9–32°, halves allowed. Its `set_power` doesn't switch
-  the thermostat off:
+HeaterBar asks no other app for anything: it answers requests and sends events. Actions switch real devices at once;
+whether to confirm with a person first is the caller's choice.
+
+### Reading: `get HeaterBar`
+
+```json
+{
+  "api": 1,
+  "heaters": [{"id": "…", "name": "Office", "model": "CX3120/01", "on": true, "target": 19,
+               "room_temperature": 18.6, "humidity": 52, "heating": true, "mode": "autoPlus",
+               "eco": false, "eco_held": false, "stale": false, "problem": null}],
+  "target_range": [5, 37],
+  "living_room": {"name": "Living room", "on": true, "target": 20, "room_temperature": 19.3, "humidity": 49,
+                  "heating": false, "eco": false, "eco_held": false, "away_held": false,
+                  "target_range": [9, 32], "co2": 650},
+  "bedroom": {"name": "Chambre", "temperature": 17.4, "humidity": 68, "co2": 1392},
+  "outdoor": {"temperature": 3.2, "humidity": 93}
+}
+```
+
+- A value not known or too old is `null`. `room_temperature` and `humidity` of a heater come from the desk
+  thermometer when it is near that heater.
+- A heater's `eco`: in eco now (lowered or switched off), when leaving the Mac or by `set_eco`. `eco_held`: by
+  `set_eco`, until `set_eco` off.
+- `living_room` is the Nest thermostat. `eco`: the target is at the eco temperature for any reason (the leaf,
+  `set_eco`, `set_power` off, or Nest's Auto-Away). `eco_held`: by `set_eco`, until `set_eco` off. `away_held`: by
+  `set_power` off, until `set_power` on.
+- `living_room.co2` is the Netatmo main module's.
+
+### Actions: `do HeaterBar <action> {args}`
+
+| Action | Args | What it does |
+|---|---|---|
+| `set_power` | `{"heater": "Office", "on": true}` | Switches a heater on or off; the target is kept. |
+| `set_target` | `{"heater": "Office", "target": 20}` | Sets the temperature to reach: 5–37° for a heater, 9–32° (halves allowed) for the Nest. |
+| `set_eco` | `{"heater": "Office", "on": true, "by": "CommandBridge"}` | Eco on until eco off. A Philips heater does its leaf menu's eco choice (lower by 1° or 2°, or switch off), then is put back. The Nest goes to its eco temperature (15°), held across the schedule's steps, then back to its program. `by` names the caller in the event log. |
+
+- `heater` is a name or an id. The Nest is `"Living room"`.
+- `set_power` and `set_target` answer with the whole state once the heater or No Longer Evil has accepted the
+  command, or fail saying it didn't. `set_eco` answers at once with the state plus `"done"`, what it did ("eco on
+  until eco off", "eco on: lower the target by 1°", "eco already on", "no eco set for Bathroom: …", "the Nest is off:
+  nothing to lower", …).
+- The Nest's `set_power` doesn't switch the thermostat off:
   - `"on": false` is away: the eco temperature (15°), held across the schedule's steps. The house never gets
     cold.
   - `"on": true` switches heating on if needed and goes back to the program's temperature.
   - A target set by hand, on the thermostat or in the panel, also ends the away.
-  - When everybody leaves, phone away takes over, so the program comes back with the first phone home.
+  - `set_eco` on takes over from it, so `set_eco` off brings the program back.
 
   The panel's own switch still switches the thermostat really off. A real off never ends by itself, because the
   schedule only changes the target.
-- The answer comes once the heater or No Longer Evil has accepted the command, or says it didn't. These commands
-  switch real devices at once; whether to confirm with a person first is the caller's choice.
-- Event `heating` `{"heater": "Living room", "heating", "room_temperature", "target"}`: the Nest's boiler started or
-  stopped heating (read once a minute; nothing at launch).
-- Event `air` `{"room": "living room" | "bedroom", "co2", "high"}`: a Netatmo CO2 reached 1500 ppm (`high`: true) or
-  fell back under 1000 (false).
-- Event `frost` `{"frost", "temperature"}`: outside reached 0° (true) or climbed back to 1° (false).
-- Event `fire` `{"fire", "room_temperature"}`: a wood fire noticed lit (true) or out (false).
-- Event `power` `{"heater", "on", "by", "reason", "room_temperature"}`: a Philips heater reported switching on or
-  off. `by` says who, as far as HeaterBar can tell:
-  - `"heater"`: its button or the Philips app (HeaterBar can't tell which);
-  - `"timer"`: its timer ran out;
-  - `"HeaterBar"`: a command from here, with `reason` (`"you"` in the panel, `"AppLink"`, `"auto-off: …"`, Eco when
-    away, …).
+- `set_eco` sent twice does nothing the second time. A target set by hand, or the leaf, ends a held eco; sending
+  `set_eco` on again lowers it again, so a caller should send only changes (CommandBridge does).
 
-  Switches by `"heater"` or `"timer"` also go in the event log, e.g. `switched on at the heater or in the Philips app`.
-- None of these is sent at launch: only changes.
+### Events
+
+Sent to whoever listens (`AppLink.onEvent(from: "HeaterBar")`), only on a change, never at launch.
+
+| Event | Body | When |
+|---|---|---|
+| `heating` | `{"heater": "Living room", "heating": true, "room_temperature": 18.6, "target": 19}` | The Nest's boiler started (`true`) or stopped heating (read once a minute). |
+| `power` | `{"heater": "Bathroom", "on": true, "by": "heater", "reason": null, "room_temperature": 18}` | A Philips heater reported switching on or off. |
+| `air` | `{"room": "living room", "co2": 1530, "high": true}` | A Netatmo CO2 reached 1500 ppm (`high`: true) or fell back under 1000 (false). `room`: `"living room"` or `"bedroom"`. |
+| `fire` | `{"fire": true, "room_temperature": 21.3}` | A wood fire noticed lit (true) or out (false). |
+| `frost` | `{"frost": true, "temperature": -0.4}` | Outside reached 0° (true) or climbed back to 1° (false). |
+
+`power`'s `by` says who switched the heater, as far as HeaterBar can tell:
+- `"heater"`: its button or the Philips app (HeaterBar can't tell which);
+- `"timer"`: its timer ran out;
+- `"HeaterBar"`: a command from here, with `reason` (`"you"` in the panel, `"AppLink"`, `"auto-off: …"`, Eco when
+  away, …).
+
+Switches by `"heater"` or `"timer"` also go in the event log, e.g. `switched on at the heater or in the Philips app`.
 
 CommandBridge uses these for "Alexa, température…" and "Alexa, chauffage…" (done at once, no confirmation). All the
 voice handling is in CommandBridge.
@@ -359,5 +405,5 @@ An event is always one line: line breaks in its text become spaces. In the sprea
   - the API's /away writes the user bucket;
   - the structure bucket has no away flag on this server.
 
-  Phone away sets the eco temperature as the target instead.
+  Eco from another app (`set_eco`) sets the eco temperature as the target instead.
 - The thermostat is wired for heating only (W1, C, Rh), with no hot water control.

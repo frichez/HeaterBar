@@ -335,7 +335,7 @@ struct HeaterCard: View {
     private var ecoMenu: some View {
         // Outside the Mac's room only auto-off: presence says nothing there.
         let followsPresence = store.followsPresence(heater)
-        let action = followsPresence ? store.awayActions[heater.id] ?? .none : .none
+        let action = store.awayActions[heater.id] ?? .none
         let offStep = store.awayOffSteps[heater.id]
         let choices = HeaterStore.awayOffChoices(for: heater)
         let offLabel = choices.first { $0.step == offStep }?.label
@@ -343,18 +343,17 @@ struct HeaterCard: View {
         // The leaf stays about Eco and auto-off: the shutdown choice is on by default.
         let isEnabled = action != .none || offStep != nil
         return Menu {
-            if followsPresence {
-                Section("When you leave the Mac") {
-                    ForEach(AwayAction.allCases, id: \.self) { choice in
-                        Button {
-                            store.setAwayAction(choice, for: heater.id)
-                        } label: {
-                            if choice == action { Label(choice.label, systemImage: "checkmark") } else { Text(choice.label) }
-                        }
+            Section(followsPresence ? "When you leave the Mac, or eco from another app" : "Eco from another app") {
+                ForEach(AwayAction.allCases, id: \.self) { choice in
+                    Button {
+                        store.setAwayAction(choice, for: heater.id)
+                    } label: {
+                        if choice == action { Label(choice.label, systemImage: "checkmark") } else { Text(choice.label) }
                     }
                 }
             }
-            if action != .switchOff {
+            // Auto-off (outside the Mac's room) doesn't depend on the eco choice.
+            if action != .switchOff || !followsPresence {
                 Section(followsPresence ? "Switch off if away for" : "Switch off after being on for") {
                     ForEach([(label: "Never", step: nil as Int?)] + choices.map { ($0.label, Optional($0.step)) },
                             id: \.label) { choice in
@@ -388,14 +387,16 @@ struct HeaterCard: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help(!followsPresence
-              ? offLabel.map { "Auto-off: whenever it is switched on, its timer is set to \($0)" }
-                  ?? "Auto-off: set its timer whenever it is switched on, so it is never forgotten on"
+              ? [action == .none ? nil : "Eco from another app (Alexa, CommandBridge): " + action.label.lowercased() + ", put back at eco off",
+                 offLabel.map { "Auto-off: whenever it is switched on, its timer is set to \($0)" }
+                    ?? "Auto-off: set its timer whenever it is switched on, so it is never forgotten on"]
+                  .compactMap { $0 }.joined(separator: "\n")
               : isEnabled
               ? "When you leave the Mac: "
                 + [action == .none ? nil : action.label.lowercased(),
                    action == .switchOff ? nil : offLabel.map { "switch off after \($0) away" }]
                     .compactMap { $0 }.joined(separator: ", ")
-                + "; put back when you are back"
+                + "; put back when you are back. Eco from another app (Alexa, CommandBridge) does the same, without the timer, until eco off"
               : "Eco when away: save energy while you are not at the Mac")
     }
 
@@ -584,7 +585,8 @@ struct HeaterCard: View {
             return "Last seen \(seen.formatted(date: .omitted, time: .shortened))"
         }
         if store.isEcoActive(heater.id) {
-            return isOn ? "Eco (away) · target lowered" : "Eco (away) · switched off"
+            let why = store.ecoRequested.contains(heater.id) ? "Eco" : "Eco (away)"
+            return isOn ? "\(why) · target lowered" : "\(why) · switched off"
         }
         let mode = heater.mode.map { " (\($0.label))" } ?? ""
         let state: String

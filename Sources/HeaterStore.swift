@@ -229,6 +229,9 @@ final class HeaterStore: ObservableObject {
     @Published private(set) var ventOpenSince: Date?
     private static let ventOpenSinceKey = "ventOpenSince"
     private static let awayRestoreKey = "awayRestore"
+    /// Heaters another app put in eco (AppLink `set_eco`), until it switches
+    /// eco off. Saved, so a restart keeps them in eco.
+    @Published private(set) var ecoRequested: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "ecoRequested") ?? [])
 
     private var links: [String: HeaterLink] = [:]
     private var pendingChanges: [String: PendingChange] = [:]
@@ -536,29 +539,7 @@ final class HeaterStore: ObservableObject {
         isAway = away
         if away {
             for heater in heaters where heater.isOn == true && awayRestore[heater.id] == nil && followsPresence(heater) {
-                let action = awayActions[heater.id] ?? .none
-                if action == .switchOff {
-                    awayRestore[heater.id] = ["power": 1]
-                    setPower(false, for: heater.id, reason: "eco: you left the Mac")
-                    continue
-                }
-                var restore: [String: Int] = [:]
-                var values: [String: Any] = [:]
-                if let target = heater.target, let degrees = action.degrees {
-                    let setback = max(Self.targetRange.lowerBound, target - degrees)
-                    restore = ["target": target, "setback": setback]
-                    values["D0310E"] = setback
-                }
-                if let step = awayOffSteps[heater.id], (heater.timerMinutesLeft ?? 0) == 0 {
-                    restore["timer"] = 1
-                    values["D03110"] = step
-                }
-                guard !values.isEmpty else { continue }
-                awayRestore[heater.id] = restore
-                if let step = values["D03110"] as? Int, let index = heaters.firstIndex(where: { $0.id == heater.id }) {
-                    heaters[index].timerMinutesLeft = Self.minutes(forTimerStep: step)
-                }
-                send(values, to: heater.id, reason: "eco: you left the Mac", target: values["D0310E"] as? Int)
+                applyEco(heater, withTimer: true, reason: "eco: you left the Mac")
             }
         } else {
             restoreAttempts = [:]
@@ -567,17 +548,78 @@ final class HeaterStore: ObservableObject {
         UserDefaults.standard.set(awayRestore, forKey: Self.awayRestoreKey)
     }
 
+    /// Lowers or switches off `heater` as its Eco setting says, remembering
+    /// what to put back. With `withTimer` (leaving the Mac), its switch-off
+    /// timer for a long absence is set as well, in the same command. Says
+    /// whether anything was sent.
+    @discardableResult
+    private func applyEco(_ heater: HeaterState, withTimer: Bool, reason: String) -> Bool {
+        let action = awayActions[heater.id] ?? .none
+        if action == .switchOff {
+            awayRestore[heater.id] = ["power": 1]
+            setPower(false, for: heater.id, reason: reason)
+            UserDefaults.standard.set(awayRestore, forKey: Self.awayRestoreKey)
+            return true
+        }
+        var restore: [String: Int] = [:]
+        var values: [String: Any] = [:]
+        if let target = heater.target, let degrees = action.degrees {
+            let setback = max(Self.targetRange.lowerBound, target - degrees)
+            restore = ["target": target, "setback": setback]
+            values["D0310E"] = setback
+        }
+        if withTimer, let step = awayOffSteps[heater.id], (heater.timerMinutesLeft ?? 0) == 0 {
+            restore["timer"] = 1
+            values["D03110"] = step
+        }
+        guard !values.isEmpty else { return false }
+        awayRestore[heater.id] = restore
+        UserDefaults.standard.set(awayRestore, forKey: Self.awayRestoreKey)
+        if let step = values["D03110"] as? Int, let index = heaters.firstIndex(where: { $0.id == heater.id }) {
+            heaters[index].timerMinutesLeft = Self.minutes(forTimerStep: step)
+        }
+        send(values, to: heater.id, reason: reason, target: values["D0310E"] as? Int)
+        return true
+    }
+
+    /// AppLink `set_eco` on a Philips heater: its Eco setting (the leaf menu:
+    /// lower the target by 1° or 2°, or switch off) until eco off, which puts
+    /// it back, unless someone changed it meanwhile. Leaving the Mac and
+    /// coming back don't end it. Says what was done.
+    func setEcoRequested(_ on: Bool, for id: String, by who: String) -> String {
+        guard let heater = heaters.first(where: { $0.id == id }) else { return "no such heater" }
+        if on {
+            let action = awayActions[id] ?? .none
+            guard action != .none else { return "no eco set for \(heater.name): choose one in its leaf menu" }
+            guard !ecoRequested.contains(id) else { return "eco already on" }
+            ecoRequested.insert(id)
+            UserDefaults.standard.set(Array(ecoRequested), forKey: "ecoRequested")
+            guard awayRestore[id] == nil else { return "eco on (already in eco)" }
+            guard heater.isOn == true else { return "eco on; the heater is off: nothing to lower" }
+            applyEco(heater, withTimer: false, reason: "eco on (\(who))")
+            return "eco on: " + action.label.lowercased()
+        }
+        guard ecoRequested.remove(id) != nil else { return "eco already off" }
+        UserDefaults.standard.set(Array(ecoRequested), forKey: "ecoRequested")
+        guard awayRestore[id] != nil else { return "eco off" }
+        restoreAttempts[id] = 0
+        restoreFromEco(id, reason: "eco off (\(who))")
+        return isAway && followsPresence(heater) ? "eco off; still in eco while nobody is at the Mac" : "eco off: put back"
+    }
+
     /// Puts back what Eco changed. A "you are back" command can get no reply,
     /// typically just after the Mac wakes or while the heater is off Wi-Fi:
     /// on 2026-11-10 the target then stayed lowered to 18° for a day. So the
     /// heater stays in Eco and it is tried again 30 seconds on, or once the
     /// heater is reachable again, up to 5 times.
-    private func restoreFromEco(_ id: String) {
-        guard !isAway, let restore = awayRestore[id], !restoring.contains(id), links[id] != nil else { return }
+    private func restoreFromEco(_ id: String, reason: String = "eco: you are back") {
+        guard let restore = awayRestore[id], !restoring.contains(id), links[id] != nil else { return }
         guard let heater = heaters.first(where: { $0.id == id }) else {
             awayRestore[id] = nil
             return
         }
+        // Still wanted: by another app (set_eco), or nobody at the Mac for its room.
+        guard !ecoRequested.contains(id), !(isAway && followsPresence(heater)) else { return }
         var values: [String: Any] = [:]
         if restore["power"] == 1 || restore["timer"] == 1, heater.isOn == false { values["D03102"] = 1 }
         if let target = restore["target"], heater.target == restore["setback"] { values["D0310E"] = target }
@@ -592,7 +634,7 @@ final class HeaterStore: ObservableObject {
         }
         restoring.insert(id)
         restoreAttempts[id, default: 0] += 1
-        send(values, to: id, reason: "eco: you are back",
+        send(values, to: id, reason: reason,
              isOn: values["D03102"] == nil ? nil : true, target: values["D0310E"] as? Int) { [weak self] ok in
             guard let self else { return }
             self.restoring.remove(id)
@@ -603,7 +645,7 @@ final class HeaterStore: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
                     MainActor.assumeIsolated {
                         guard self.heaters.first(where: { $0.id == id })?.problem != Self.unreachableProblem else { return }
-                        self.restoreFromEco(id)
+                        self.restoreFromEco(id, reason: reason)
                     }
                 }
             }

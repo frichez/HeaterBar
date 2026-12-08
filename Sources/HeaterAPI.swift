@@ -6,7 +6,12 @@ import Foundation
 ///   get HeaterBar              the heaters, the Nest, the bedroom and outdoor readings
 ///   do  HeaterBar set_power    {"heater": "Office", "on": true}       (name or id; answers once the heater accepted)
 ///   do  HeaterBar set_target   {"heater": "Office", "target": 20}    (5–37 °C)
-///   The Nest is the heater "Living room" (or "nest"): set_power / set_target too (9–32 °C, halves allowed).
+///   do  HeaterBar set_eco      {"heater": "Office", "on": true, "by": "CommandBridge"}
+///                              eco until "on": false. A Philips heater: its Eco setting (the leaf menu: lower
+///                              1°/2° or switch off), then put back. The Nest: its eco temperature held across the
+///                              schedule's steps, then back to the program. The answer adds {"done": what happened}.
+///   The living room's Nest is the heater "Living room" (state key living_room): set_power / set_target too
+///   (9–32 °C, halves allowed).
 ///   Its set_power off is away, not off: the eco temperature (15°) held across the schedule's steps until
 ///   set_power on, which goes back to the program. The house never gets cold, and the program comes back.
 ///
@@ -92,15 +97,18 @@ final class HeaterAPI {
              "room_temperature": (store.desk(for: h)?.temperature ?? h.roomTemperature) ?? NSNull(),
              "heating": h.isHeating, "mode": h.mode.map { "\($0)" } ?? NSNull(),
              "humidity": orNull(store.desk(for: h)?.humidity),
+             "eco": store.isEcoActive(h.id), "eco_held": store.ecoRequested.contains(h.id),
              "stale": h.isStale, "problem": h.problem ?? NSNull()]
         }
         var j: [String: Any] = ["heaters": heaters,
                                 "target_range": [HeaterStore.targetRange.lowerBound, HeaterStore.targetRange.upperBound]]
         if let s = nest?.status {
-            j["nest"] = ["name": NestThermostat.name, "room_temperature": s.room, "target": s.target, "on": s.isOn,
+            j["living_room"] = ["name": NestThermostat.name, "room_temperature": s.room, "target": s.target, "on": s.isOn,
                          "target_range": [NestThermostat.targetRange.lowerBound, NestThermostat.targetRange.upperBound],
-                         "heating": s.isHeating, "eco": s.isEco, "away": s.isAway || nest?.isPhoneAway == true || nest?.isAwayHeld == true,
-                         "away_held": nest?.isAwayHeld == true, "eco_temperature": s.ecoTemperature,
+                         "heating": s.isHeating,
+                         // At the eco temperature for any reason; eco_held: by set_eco, until set_eco off.
+                         "eco": s.isEco || s.isAway || nest?.isEcoHeld == true || nest?.isPhoneAway == true || nest?.isAwayHeld == true,
+                         "eco_held": nest?.isPhoneAway == true, "away_held": nest?.isAwayHeld == true,
                          "humidity": orNull(s.humidity),
                          // CO2 in ppm from the Netatmo main module, in the living room, while recent.
                          "co2": orNull(nest?.indoor.flatMap { Date().timeIntervalSince($0.measuredAt) < NetatmoStation.maxAge ? $0.co2 : nil })]
@@ -127,8 +135,12 @@ final class HeaterAPI {
                 return reply(.failed("set_target needs \"target\" between \(Int(range.lowerBound)) and \(Int(range.upperBound))"))
             }
             Task { reply(await nest.setTarget(t, by: "AppLink") ? .ok(state()) : .failed("the Nest did not accept the command")) }
+        case "set_eco":
+            guard let on = args["on"] as? Bool else { return reply(.failed("set_eco needs \"on\": true or false")) }
+            let done = nest.setEcoHeld(on, by: args["by"] as? String ?? "AppLink")
+            reply(.ok(state().merging(["done": done]) { $1 }))
         default:
-            reply(.failed("unknown action \(action): use set_power or set_target"))
+            reply(.failed("unknown action \(action): use set_power, set_target or set_eco"))
         }
     }
 
@@ -136,7 +148,7 @@ final class HeaterAPI {
 
     private func perform(_ action: String, _ args: [String: Any], _ reply: @escaping @MainActor (AppLink.Response) -> Void) {
         let key = args["heater"] as? String ?? ""
-        if let nest, key.lowercased() == NestThermostat.name.lowercased() || key.lowercased() == "nest" {
+        if let nest, key.lowercased() == NestThermostat.name.lowercased() {
             return performNest(nest, action, args, reply)
         }
         guard let heater = store.heaters.first(where: { $0.id == key || $0.name.lowercased() == key.lowercased() }) else {
@@ -154,8 +166,12 @@ final class HeaterAPI {
                 return reply(.failed("set_target needs \"target\" between \(HeaterStore.targetRange.lowerBound) and \(HeaterStore.targetRange.upperBound)"))
             }
             store.setTarget(t, for: heater.id, reason: "AppLink", completion: done)
+        case "set_eco":
+            guard let on = args["on"] as? Bool else { return reply(.failed("set_eco needs \"on\": true or false")) }
+            let result = store.setEcoRequested(on, for: heater.id, by: args["by"] as? String ?? "AppLink")
+            reply(.ok(state().merging(["done": result]) { $1 }))
         default:
-            reply(.failed("unknown action \(action): use set_power or set_target"))
+            reply(.failed("unknown action \(action): use set_power, set_target or set_eco"))
         }
     }
 }
